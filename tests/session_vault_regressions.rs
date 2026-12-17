@@ -62,7 +62,7 @@ fn repeated_seals_use_fresh_nonces_and_fail_closed_on_tamper() {
     assert_ne!(a, b, "fresh CSPRNG nonce and DEK must change ciphertext each save");
 
     let mut env: serde_json::Value = serde_json::from_str(&a).unwrap();
-    assert_eq!(env["ctdozlite_vault_v"], VAULT_VERSION);
+    assert_eq!(env["zglass_vault_v"], VAULT_VERSION);
 
     let mut bad_ct = env.clone();
     bad_ct["ciphertext_b64"] = json!("AAAA");

@@ -1,9 +1,9 @@
 [package]
 name = "zglass"
-version = "0.3.0"
+version = "0.3.2"
 edition = "2021"
 authors = ["TIPC1110 <tienichpc1110@gmail.com>", "Đỗ Thành (thanhdo1110) <https://github.com/thanhdo1110>"]
-description = "ZGlass — Lightweight, high-performance native Zalo PC client written in Rust (based on zglass)"
+description = "ZGlass — Lightweight, high-performance native Zalo PC client written in Rust (based on ctdozlite)"
 repository = "https://github.com/quanbt4567/zglass"
 license = "MIT OR Apache-2.0"
 default-run = "zglass"
@@ -139,7 +139,6 @@ section = "net"
 priority = "optional"
 assets = [
     ["target/release/zglass", "usr/bin/", "755"],
-    ["packaging/linux/zglass", "usr/bin/", "755"],
     ["packaging/linux/zglass.desktop", "usr/share/applications/", "644"],
     ["src/assets/app_icon.png", "usr/share/icons/hicolor/256x256/apps/zglass.png", "644"],
     ["README.md", "usr/share/doc/zglass/README.md", "644"],

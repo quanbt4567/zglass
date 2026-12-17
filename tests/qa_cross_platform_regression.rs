@@ -565,8 +565,8 @@ fn qa_multi_account_snapshot_list_switch_and_delete_lifecycle() {
 #[test]
 fn qa_cross_platform_data_dir_and_profile_isolation() {
     let cwd = PathBuf::from("/workspace/ctdozlite");
-    let mac_bundle_exe = PathBuf::from("/Applications/ctdozlite.app/Contents/MacOS/ctdozlite");
-    let linux_bin_exe = PathBuf::from("/usr/bin/ctdozlite");
+    let mac_bundle_exe = PathBuf::from("/Applications/zglass.app/Contents/MacOS/zglass");
+    let linux_bin_exe = PathBuf::from("/usr/bin/zglass");
     let home = PathBuf::from("/Users/tester");
     let linux_home = PathBuf::from("/home/tester");
 
@@ -576,7 +576,7 @@ fn qa_cross_platform_data_dir_and_profile_isolation() {
             .unwrap();
     assert_eq!(
         mac_path,
-        PathBuf::from("/Users/tester/Library/Application Support/ctdozlite")
+        PathBuf::from("/Users/tester/Library/Application Support/zglass")
     );
     assert!(mac_priv);
 
@@ -591,7 +591,7 @@ fn qa_cross_platform_data_dir_and_profile_isolation() {
     .unwrap();
     assert_eq!(
         prof_mac,
-        PathBuf::from("/Users/tester/Library/Application Support/ctdozlite/profiles/work_account_01")
+        PathBuf::from("/Users/tester/Library/Application Support/zglass/profiles/work_account_01")
     );
     assert!(prof_priv);
 
@@ -605,7 +605,7 @@ fn qa_cross_platform_data_dir_and_profile_isolation() {
     .unwrap();
     assert_eq!(
         prof_linux,
-        linux_home.join(".local/share/ctdozlite/profiles/acc_2")
+        linux_home.join(".local/share/zglass/profiles/acc_2")
     );
     assert!(prof_linux_priv);
 

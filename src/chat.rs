@@ -12466,9 +12466,9 @@ pub fn parse_board_topics(resp: &Value) -> Vec<BoardTopic> {
 }
 
 fn board_trace(label: &str, detail: &str) {
-    // Opt-in diagnostics: `zglass_BOARD_TRACE=1` appends the board calls to `board_trace.log`
+    // Opt-in diagnostics: `ZGLASS_BOARD_TRACE=1` appends the board calls to `board_trace.log`
     // (gitignored). Off by default: payloads carry conversation content.
-    if std::env::var("zglass_BOARD_TRACE").ok().as_deref() != Some("1") {
+    if std::env::var("ZGLASS_BOARD_TRACE").ok().as_deref() != Some("1") {
         return;
     }
     use std::io::Write;

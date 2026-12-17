@@ -25,7 +25,7 @@ pub fn api_port(args: &[String]) -> Option<u16> {
         .and_then(|i| args.get(i + 1))
         .and_then(|v| v.parse::<u16>().ok())
         .or_else(|| {
-            std::env::var("zglass_API_PORT")
+            std::env::var("ZGLASS_API_PORT")
                 .ok()
                 .and_then(|v| v.parse::<u16>().ok())
         })

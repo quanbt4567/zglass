@@ -5,7 +5,7 @@
 //! runtime). This host re-implements the glue's semantics in Rust:
 //!
 //! - [`find_wasm_path`]: same locate order as `scripts/sync_v2_helper.js`
-//!   (`zglass_ZPROTO_WASM` override → installed Zalo PC → `scripts/assets`);
+//!   (`ZGLASS_ZPROTO_WASM` override → installed Zalo PC → `scripts/assets`);
 //!   [`ZprotoHost::load`] then falls back to the copy packed inside Zalo PC's
 //!   `app.asar` (Windows 26.11+ no longer unpacks it).
 //!   The WASM blob is NEVER committed to the repo.
@@ -55,12 +55,12 @@ pub(super) fn release_compiled_cache() {
 // WASM location (same order as scripts/sync_v2_helper.js findWasm)
 
 /// Locate `libzproto_wasm_bg.*.wasm` without bundling it in the repo.
-/// Search order: `zglass_ZPROTO_WASM` absolute path, installed Zalo PC,
+/// Search order: `ZGLASS_ZPROTO_WASM` absolute path, installed Zalo PC,
 /// own app bundle `Contents/Resources`, dev copy under `scripts/assets`.
 /// Returns `None` when not found (callers turn this into a clear error
 /// telling the user to install Zalo PC or set the env var).
 pub fn find_wasm_path() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("zglass_ZPROTO_WASM") {
+    if let Ok(p) = std::env::var("ZGLASS_ZPROTO_WASM") {
         let p = PathBuf::from(p);
         if p.is_file() {
             return Some(p);
@@ -828,7 +828,7 @@ impl ZprotoHost {
             .unwrap_or_else(|_| WASM_DATA_SUBDIR.to_string());
         Err(anyhow!(
             "Không tìm thấy Zalo PC trên máy này (cần file libzproto_wasm_bg.*.wasm của Zalo PC). \
-             Cài Zalo PC, chép file WASM vào {data_hint}, hoặc đặt zglass_ZPROTO_WASM trỏ tới file WASM."
+             Cài Zalo PC, chép file WASM vào {data_hint}, hoặc đặt ZGLASS_ZPROTO_WASM trỏ tới file WASM."
         ))
     }
 
@@ -1256,13 +1256,13 @@ impl SyncV2Crypto {
         Self::Wasm(Box::new(host))
     }
 
-    /// Selects the `wasmtime` fallback only when `zglass_ZPROTO_WASM` points to a
+    /// Selects the `wasmtime` fallback only when `ZGLASS_ZPROTO_WASM` points to a
     /// loadable `.wasm` file and the `wasm-zproto` feature is enabled; otherwise returns
     /// [`SyncV2Crypto::PureRust`].
     #[must_use]
     pub fn from_env_or_pure_rust() -> Self {
         #[cfg(feature = "wasm-zproto")]
-        if let Ok(path) = std::env::var("zglass_ZPROTO_WASM") {
+        if let Ok(path) = std::env::var("ZGLASS_ZPROTO_WASM") {
             let p = std::path::PathBuf::from(path);
             if p.is_file() {
                 if let Ok(host) = ZprotoHost::load_from(&p) {

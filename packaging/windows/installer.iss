@@ -8,9 +8,9 @@
 #ifndef MyAppNumericVersion
 #define MyAppNumericVersion MyAppVersion
 #endif
-#define MyAppPublisher "quanbt4567 (based on ctdozlite)"
+#define MyAppPublisher "quanbt4567"
 #define MyAppURL "https://github.com/quanbt4567/zglass"
-#define MyAppExeName "ctdozlite.exe"
+#define MyAppExeName "zglass.exe"
 
 [Setup]
 AppId={{8F4E2D1A-9C3B-4E7F-A6D5-1B2C3D4E5F60}
@@ -26,7 +26,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\..\dist
-OutputBaseFilename=ctdozlite-setup-windows-x86_64
+OutputBaseFilename=zglass-setup-windows-x86_64
 SetupIconFile=..\..\src\assets\app_icon.ico
 ; Use standard ZIP/DEFLATE non-solid packaging instead of solid LZMA2 streams and
 ; embed complete PE VersionInfo metadata so unsigned Inno Setup installers do not
@@ -40,7 +40,7 @@ VersionInfoDescription=ZGlass Native Desktop Client Installer
 VersionInfoTextVersion={#MyAppVersion}
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppNumericVersion}.0
-VersionInfoCopyright=Copyright (C) 2026 ctdoteam1110 (MIT OR Apache-2.0)
+VersionInfoCopyright=Copyright (C) 2026 quanbt4567 (MIT OR Apache-2.0)
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible

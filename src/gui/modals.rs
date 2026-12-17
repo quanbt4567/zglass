@@ -17064,15 +17064,9 @@ fn feed_relative_time(ts_ms: i64, fallback: &str) -> String {
                 fallback.to_string()
             } else {
                 chrono::DateTime::from_timestamp_millis(ts)
-                    .map(|d| {
-                        d.with_timezone(&{
-                            let tz = chrono::FixedOffset::east_opt(7 * 3600)
-                                .or_else(|| chrono::FixedOffset::east_opt(0))
-                                .unwrap_or_else(|| chrono::FixedOffset::east(0));
-                            tz
-                        })
-                        .format("%d/%m/%Y")
-                        .to_string()
+                    .and_then(|d| {
+                        chrono::FixedOffset::east_opt(7 * 3600)
+                            .map(|tz| d.with_timezone(&tz).format("%d/%m/%Y").to_string())
                     })
                     .unwrap_or_default()
             }

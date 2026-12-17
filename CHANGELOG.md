@@ -5,6 +5,22 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-18
+
+### Tính năng mới & Giao diện
+
+- **OpenGL GPU Liquid Glass liền khối (`src/gui/glass_shader.rs`):** Phủ kính mờ Gaussian 13-tap + khúc xạ cạnh bevel + ánh viền Fresnel toàn cửa sổ trên nền ảnh nền, ngăn tách các cột bằng đường kẻ hairline mảnh tinh tế, giữ nguyên thanh tiêu đề `ZGlass`.
+- **Trang Tường nhà (`Nhật Ký` | `Zalo Video` | `Kho ảnh`) phong cách Zalo Mobile:**
+  - Thanh tab gạch chân tối giản, dải thẻ dọc **Khoảnh khắc (Stories)** hiển thị ảnh bìa & avatar bạn bè hoạt động gần nhất, ô *"Hôm nay bạn thế nào?"* lưu nhanh ghi chú vào Cloud của tôi.
+  - **Tab Zalo Video:** Gom toàn bộ video và đường dẫn `video.zalo.me` chia sẻ trong các cuộc trò chuyện thành lưới video dọc dễ xem, phát trực tiếp hoặc mở trình duyệt.
+- **Quản lý thành viên nhóm đầy đủ:** Xóa thành viên (`kickout`), chặn / bỏ chặn thành viên, duyệt / từ chối yêu cầu vào nhóm, bổ nhiệm / gỡ quyền Phó nhóm ngay trong bảng Thông tin nhóm với nút thao tác `...` rõ nét.
+- **Xem ảnh nhóm / ảnh đại diện & đặt ảnh nền 1 chạm:** Bấm vào ảnh đại diện nhóm/cá nhân để phóng to, chọn ảnh nền riêng cho từng cuộc trò chuyện hoặc toàn app (hỗ trợ nút **Ảnh nền** ngay trên trình xem ảnh).
+
+### Sửa lỗi & Đóng gói
+
+- **Đổi tên thương hiệu đồng nhất sang `ZGlass` / `zglass`:** Hoàn thiện toàn bộ mã nguồn, biến môi trường (`ZGLASS_*`), gói cài đặt Windows/macOS/Linux (`zglass.desktop`, `Info.plist`, `installer.iss`) và toàn bộ bộ test tự động.
+- **Sửa lỗi Auto-Update trên Windows:** Hỗ trợ đường dẫn tiếng Việt Unicode (`chcp 65001`), thoát ứng dụng êm để flush SQLite/cài đặt trước khi thay thế file `.exe`, tự động dọn dẹp file rác `.exe.old` / `.update.bat` khi khởi động lại, và đồng bộ phát hành kèm `SHA256SUMS.txt` + `latest.json`.
+
 ## [0.3.0] - 2026-12-17
 
 ### Tính năng mới & Giao diện

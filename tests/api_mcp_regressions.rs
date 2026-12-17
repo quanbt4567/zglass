@@ -18,7 +18,7 @@ static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 #[tokio::test]
 async fn local_http_requires_an_api_token_before_listening() {
-    if std::env::var("CTDOZLITE_API_TOKEN").is_ok_and(|value| !value.trim().is_empty()) {
+    if std::env::var("ZGLASS_API_TOKEN").is_ok_and(|value| !value.trim().is_empty()) {
         return;
     }
     let session = Arc::new(Mutex::new(Session::new(false, false, false).unwrap()));
@@ -29,7 +29,7 @@ async fn local_http_requires_an_api_token_before_listening() {
     .await
     .expect("tokenless server must exit before listening")
     .unwrap_err();
-    assert!(error.to_string().contains("CTDOZLITE_API_TOKEN"));
+    assert!(error.to_string().contains("ZGLASS_API_TOKEN"));
 }
 
 struct TempCwdGuard {

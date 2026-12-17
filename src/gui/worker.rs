@@ -2505,7 +2505,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                 });
 
                 // Scheduled messages worker (#38) + optional HTTP REST API server (#35)
-                if let Ok(port_str) = std::env::var("zglass_API_PORT") {
+                if let Ok(port_str) = std::env::var("ZGLASS_API_PORT") {
                     if let Ok(port) = port_str.parse::<u16>() {
                         if port > 0 {
                             let s_api = session.clone();
@@ -9673,27 +9673,44 @@ async fn apply_github_release_update(
         if let Ok(exe_path) = exe_path {
             #[cfg(target_os = "windows")]
             {
-                // On Windows a running .exe cannot be overwritten directly, so rename current exe
-                // to `.exe.old` and atomically place the new portable binary at `exe_path`.
+                use std::os::windows::process::CommandExt;
                 let new_path = exe_path.with_extension("exe.new");
                 let old_path = exe_path.with_extension("exe.old");
+                let bat_path = exe_path.with_extension("update.bat");
                 if std::fs::write(&new_path, &bytes).is_ok() {
                     let _ = std::fs::remove_file(&old_path);
-                    if std::fs::rename(&exe_path, &old_path).is_ok() {
-                        if std::fs::rename(&new_path, &exe_path).is_ok() {
-                            let args: Vec<String> = std::env::args().skip(1).collect();
-                            if std::process::Command::new(&exe_path)
-                                .args(&args)
-                                .spawn()
-                                .is_ok()
-                            {
-                                return Ok(true);
-                            }
-                            let _ = std::fs::rename(&old_path, &exe_path);
-                        } else {
-                            let _ = std::fs::rename(&old_path, &exe_path);
-                        }
+                    let exe_str = exe_path.to_string_lossy();
+                    let old_str = old_path.to_string_lossy();
+                    let new_str = new_path.to_string_lossy();
+                    let bat_str = bat_path.to_string_lossy();
+                    let args_str = std::env::args()
+                        .skip(1)
+                        .map(|a| format!("\"{}\"", a.replace('"', "\\\"")))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let pid = std::process::id();
+                    let bat_content = format!(
+                        "@echo off\r\n\
+                         chcp 65001 >nul\r\n\
+                         timeout /t 1 /nobreak >nul\r\n\
+                         :wait\r\n\
+                         tasklist /fi \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
+                         if %errorlevel%==0 (timeout /t 1 /nobreak >nul & goto wait)\r\n\
+                         move /y \"{new_str}\" \"{exe_str}\" >nul 2>&1\r\n\
+                         del \"{old_str}\" >nul 2>&1\r\n\
+                         start \"\" \"{exe_str}\" {args_str}\r\n\
+                         del \"%~f0\"\r\n"
+                    );
+                    if std::fs::write(&bat_path, bat_content).is_ok()
+                        && std::process::Command::new("cmd")
+                            .args(["/C", &bat_str])
+                            .creation_flags(0x0800_0000)
+                            .spawn()
+                            .is_ok()
+                    {
+                        return Ok(true);
                     }
+                    let _ = std::fs::remove_file(&bat_path);
                     let _ = std::fs::remove_file(&new_path);
                 }
             }

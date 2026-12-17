@@ -1209,10 +1209,10 @@ pub async fn run_local_http_server(
     port: u16,
     db_path: String,
 ) -> Result<()> {
-    let expected_token = std::env::var("zglass_API_TOKEN")
+    let expected_token = std::env::var("ZGLASS_API_TOKEN")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| anyhow::anyhow!("Cần đặt zglass_API_TOKEN để bật REST/MCP HTTP"))?;
+        .ok_or_else(|| anyhow::anyhow!("Cần đặt ZGLASS_API_TOKEN để bật REST/MCP HTTP"))?;
     let bind_addr = format!("127.0.0.1:{port}");
     let listener = TcpListener::bind(&bind_addr).await?;
 
