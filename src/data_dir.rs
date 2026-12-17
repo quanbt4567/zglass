@@ -25,7 +25,7 @@ pub fn api_port(args: &[String]) -> Option<u16> {
         .and_then(|i| args.get(i + 1))
         .and_then(|v| v.parse::<u16>().ok())
         .or_else(|| {
-            std::env::var("CTDOZLITE_API_PORT")
+            std::env::var("zglass_API_PORT")
                 .ok()
                 .and_then(|v| v.parse::<u16>().ok())
         })
@@ -34,9 +34,9 @@ pub fn api_port(args: &[String]) -> Option<u16> {
 /// Where the default (non `--data-dir`) storage lives on each platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform<'a> {
-    /// `~/Library/Application Support/ctdozlite`.
+    /// `~/Library/Application Support/zglass`.
     MacOs,
-    /// `$XDG_DATA_HOME/ctdozlite`, else `~/.local/share/ctdozlite`.
+    /// `$XDG_DATA_HOME/zglass`, else `~/.local/share/zglass`.
     Linux { xdg_data_home: Option<&'a Path> },
     /// The working directory (legacy behaviour, kept for Windows).
     Other,
@@ -126,7 +126,7 @@ pub fn resolve(
     };
     let (base, is_private) = match platform {
         Platform::MacOs => (
-            absolute_home()?.join("Library/Application Support/ctdozlite"),
+            absolute_home()?.join("Library/Application Support/zglass"),
             true,
         ),
         Platform::Linux { xdg_data_home } => {
@@ -137,7 +137,7 @@ pub fn resolve(
                 Some(dir) => dir.to_path_buf(),
                 None => absolute_home()?.join(".local/share"),
             };
-            (data_home.join("ctdozlite"), true)
+            (data_home.join("zglass"), true)
         }
         Platform::Other => (cwd.to_path_buf(), false),
     };
@@ -325,7 +325,7 @@ pub fn migrate_legacy_data(target: &Path, candidates: &[PathBuf]) -> Result<Opti
     std::fs::create_dir_all(parent)
         .with_context(|| format!("Không tạo được {}", parent.display()))?;
     let staging = parent.join(format!(
-        ".ctdozlite-migrating-{}-{}",
+        ".zglass-migrating-{}-{}",
         std::process::id(),
         NEXT_FILE.fetch_add(1, Ordering::Relaxed)
     ));

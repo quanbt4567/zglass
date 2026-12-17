@@ -19,13 +19,13 @@ use zeroize::Zeroizing;
 /// Current encrypted session envelope schema version.
 pub const VAULT_VERSION: u32 = 1;
 
-const VAULT_AAD_PREFIX: &str = "ctdozlite-session-vault-v1";
+const VAULT_AAD_PREFIX: &str = "zglass-session-vault-v1";
 const NONCE_LEN: usize = 12;
 const KEY_LEN: usize = 32;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct VaultEnvelope {
-    ctdozlite_vault_v: u32,
+    zglass_vault_v: u32,
     backend: String,
     nonce_b64: String,
     wrapped_key_b64: String,
@@ -48,11 +48,11 @@ fn envelope_aad(backend: &str) -> Vec<u8> {
     format!("{VAULT_AAD_PREFIX}|{backend}").into_bytes()
 }
 
-/// Return `true` when `raw` looks like an encrypted ctdozlite session vault envelope.
+/// Return `true` when `raw` looks like an encrypted zglass session vault envelope.
 pub fn is_vault_envelope(raw: &str) -> bool {
     serde_json::from_str::<Value>(raw)
         .ok()
-        .and_then(|v| v.get("ctdozlite_vault_v").cloned())
+        .and_then(|v| v.get("zglass_vault_v").cloned())
         .is_some()
 }
 
@@ -78,7 +78,7 @@ pub fn seal_session_json(plaintext_json: &[u8]) -> Result<Vec<u8>> {
         .map_err(|_| anyhow::anyhow!("không thể mã hóa dữ liệu phiên đăng nhập"))?;
 
     let envelope = VaultEnvelope {
-        ctdozlite_vault_v: VAULT_VERSION,
+        zglass_vault_v: VAULT_VERSION,
         backend,
         nonce_b64: B64.encode(nonce),
         wrapped_key_b64: B64.encode(&wrapped_key),
@@ -95,7 +95,7 @@ pub fn open_session_json(raw: &str) -> Result<OpenedSession> {
         bail!("tệp phiên đăng nhập rỗng");
     }
     let val: Value = serde_json::from_str(trimmed).context("tệp phiên không phải JSON hợp lệ")?;
-    if val.get("ctdozlite_vault_v").is_none() {
+    if val.get("zglass_vault_v").is_none() {
         return Ok(OpenedSession {
             plaintext: Zeroizing::new(raw.to_string()),
             was_legacy_plaintext: true,
@@ -104,10 +104,10 @@ pub fn open_session_json(raw: &str) -> Result<OpenedSession> {
 
     let env: VaultEnvelope =
         serde_json::from_value(val).context("cấu trúc tệp phiên mã hóa không hợp lệ")?;
-    if env.ctdozlite_vault_v != VAULT_VERSION {
+    if env.zglass_vault_v != VAULT_VERSION {
         bail!(
             "phiên bản kho khóa phiên không được hỗ trợ (v{})",
-            env.ctdozlite_vault_v
+            env.zglass_vault_v
         );
     }
 
@@ -397,7 +397,7 @@ mod platform {
             .args([
                 "find-generic-password",
                 "-s",
-                "net.ctdo.ctdozlite.session-vault",
+                "net.ctdo.zglass.session-vault",
                 "-a",
                 "master-key-v1",
                 "-w",
@@ -419,7 +419,7 @@ mod platform {
                 "add-generic-password",
                 "-U",
                 "-s",
-                "net.ctdo.ctdozlite.session-vault",
+                "net.ctdo.zglass.session-vault",
                 "-a",
                 "master-key-v1",
                 "-w",
@@ -435,7 +435,7 @@ mod platform {
             .args([
                 "lookup",
                 "service",
-                "ctdozlite-session-vault",
+                "zglass-session-vault",
                 "account",
                 "master-key-v1",
             ])
@@ -455,9 +455,9 @@ mod platform {
         let Ok(mut child) = std::process::Command::new("secret-tool")
             .args([
                 "store",
-                "--label=ctdozlite session vault key",
+                "--label=zglass session vault key",
                 "service",
-                "ctdozlite-session-vault",
+                "zglass-session-vault",
                 "account",
                 "master-key-v1",
             ])
@@ -509,7 +509,7 @@ mod platform {
     fn derive_machine_kek() -> Result<Zeroizing<[u8; KEY_LEN]>> {
         let identity = machine_identity_bytes()?;
         let mut h = Sha256::new();
-        h.update(b"ctdozlite-machine-kek-v1|");
+        h.update(b"zglass-machine-kek-v1|");
         h.update(&identity);
         let digest = h.finalize();
         let mut key = Zeroizing::new([0u8; KEY_LEN]);
