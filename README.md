@@ -23,20 +23,21 @@ Client Zalo Desktop thuần **Rust** (`eframe`/`egui` + `ratatui`), kết nối 
 
 ---
 
-## Có gì mới trong v0.1.8 & bản thử nghiệm v0.1.9-beta.2
+## Có gì mới trong ZGlass
 
-- **Thử nghiệm ([`v0.1.9-beta.2` Pre-release](https://github.com/ctdoteam1110/ctdozlite/releases/tag/v0.1.9-beta.2)):** Hoàn thiện tính năng **tin nhắn thoại (Voice) native** (`#285` — ghi âm, gửi, thanh tiến độ/tốc độ phát và nhận diện đúng tin thoại đến), khắc phục 4 lỗi nóng trên Windows (`#301` popup khay hệ thống giữ đủ tên/nội dung/avatar, `#302` trạng thái mic người gọi, `#303` khử nháy khung đen Windows 11, `#304` đồng bộ trạng thái đã đọc theo thời gian thực), sửa zoom xem ảnh `±25%` mỗi nấc cuộn (`#282`), tiếp nối giao diện **Cài đặt** & bộ chọn **Nhãn dán & Emoji** nổi từ `v0.1.9-beta`. Xem [Changelog v0.1.9-beta.2](CHANGELOG.md#019-beta2---2026-12-16).
-- **Ổn định ([`v0.1.8`](https://github.com/ctdoteam1110/ctdozlite/releases/tag/v0.1.8) — mới nhất cho mọi người dùng):**
-  - **Nâng cấp toàn diện gọi thoại & gọi video (Call / Video Call):** Giải mã video nhận & PIP bằng OpenH264 native (hỗ trợ dọc tới 1080p), tối ưu truyền webcam `640×480 @ 24fps` độ trễ thấp giữ nguyên thứ tự P-frame FIFO, sửa trễ âm thanh và bổ sung đầy đủ RTCP `SR+SDES`, TWCC feedback, Audio/Video NACK retransmission, Opus FEC cùng bảo mật log ở Production Mode.
-  - **In ảnh trực tiếp ngay trong ứng dụng (`#277`):** Cửa sổ in ảnh native chuyên dụng với xem trước trực tiếp (WYSIWYG), xoay/lật, 8 khổ giấy, lưới `1`–`9` ảnh, chế độ Tài liệu, lưu PNG và in trực tiếp qua Win32 GDI / CUPS `lp`.
-  - **Ổn định đồng bộ & trải nghiệm khung chat sau bản beta:** Hợp nhất chuẩn mã nhóm `group_wire_id` ([#296](https://github.com/ctdoteam1110/ctdozlite/pull/296)), phục hồi WebSocket Sync V2 & chống lặp lỗi `502` ([#295](https://github.com/ctdoteam1110/ctdozlite/pull/295)), khôi phục lịch sử nhóm đã lưu sau khởi động lại ([#264](https://github.com/ctdoteam1110/ctdozlite/pull/264)), giữ yên vị trí cuộn khi gộp tin nhắn ([#270](https://github.com/ctdoteam1110/ctdozlite/pull/270)), giữ ngắt dòng trong bong bóng chat ([#292](https://github.com/ctdoteam1110/ctdozlite/pull/292)), chọn thư mục Cài đặt trên luồng nền ([#283](https://github.com/ctdoteam1110/ctdozlite/pull/283)) và gia cố QR / HTTP REST / kiểm chứng rollback trình cập nhật. Xem chi tiết tại [Changelog v0.1.8](CHANGELOG.md#018---2026-12-15).
-- *Các bản phát hành trước ([`v0.1.8-beta`](CHANGELOG.md#018-beta---2026-12-12) · [`v0.1.7`](CHANGELOG.md#017---2026-12-12) · [`v0.1.6`](CHANGELOG.md#016---2026-12-08)):* Pure-Rust Phone Sync V2 ([#274](https://github.com/ctdoteam1110/ctdozlite/pull/274)), sửa dán ảnh `Cmd+V` trên macOS ([#273](https://github.com/ctdoteam1110/ctdozlite/pull/273)), đồng bộ tắt thông báo & thư mục tải về ([#269](https://github.com/ctdoteam1110/ctdozlite/pull/269), [#275](https://github.com/ctdoteam1110/ctdozlite/pull/275)), mã hóa `session_vault`, SQLite v8 đa tài khoản và trình xem trước 40+ định dạng.
+- **Trạng thái hiện tại:** Fork độc lập từ ctdozlite, được đổi tên thành **ZGlass** với binary mới `zglass`. Thêm crate native video codec (`zglass-native-video-codec`) và native video ingress (`zglass-native-video-ingress`) để hỗ trợ gọi video tốt hơn.
+- **Thay đổi chính:**
+  - Đổi tên binary từ `ctdozlite` thành `zglass`
+  - Thêm crate native video codec và ingress cho gọi video
+  - Cập nhật GitHub repo: `quanbt4567/zglass`
+  - Website mới: `zglass.quanbt.dev`
+  - Đổi tên các file, class, và references trong source code
 
-## ⚡ Hiệu năng thực tế (`v0.1.4` → `v0.1.8`)
+## ⚡ Hiệu năng thực tế
 
-| Chỉ số (Windows 11) | Zalo PC (Electron) | `ctdozlite` (Rust Native) |
+| Chỉ số (Windows 11) | Zalo PC (Electron) | ZGlass (Rust Native) |
 | :--- | :--- | :--- |
-| **RAM khi chờ (Working Set)** | 1.800 – 1.975 MB | **~97 MB** *(v0.1.7 / v0.1.8; tiết kiệm >94%)* |
+| **RAM khi chờ (Working Set)** | 1.800 – 1.975 MB | **~97 MB** *(tiết kiệm >94%)* |
 | **Số tiến trình nền** | 7 tiến trình | **1 tiến trình duy nhất** |
 | **Kích thước binary** | ~136 MB | **~47,6 MB** *(~17,2 MB khi strip symbols)* |
 | **Khởi động cửa sổ** | 2,5 – 4,0 giây | **~0,04 – 0,15 giây** |
@@ -47,7 +48,7 @@ Client Zalo Desktop thuần **Rust** (`eframe`/`egui` + `ratatui`), kết nối 
 ## ✨ Tính năng nổi bật
 
 - **Nhắn tin & Media thời gian thực:** Chat 1-1, Nhóm, Cloud của tôi, trả lời trích dẫn, chuyển tiếp, thả cảm xúc (`❤️` hover nhanh), ghim, thu hồi, bình chọn nhóm (Polls), `@mention` chuẩn UTF-16, dán ảnh `Ctrl+V` / `Cmd+V`, gợi ý sticker tiếng Việt và xem trực tiếp PDF/SVG/Word/Excel/PPT/CSV/tệp nén/mã nguồn.
-- **Đồng bộ lịch sử Dual Sync thuần Rust:** Tự động thử iOS Sync V2 thuần Rust ([#274](https://github.com/ctdoteam1110/ctdozlite/pull/274), không cần Wasmtime mặc định) và chuyển sang Android Sync V1 (RSA-2048 + AES-256 + LZMA2) nếu cần.
+- **Đồng bộ lịch sử Dual Sync thuần Rust:** Tự động thử iOS Sync V2 thuần Rust ([#274](https://github.com/quanbt4567/zglass/pull/274), không cần Wasmtime mặc định) và chuyển sang Android Sync V1 (RSA-2048 + AES-256 + LZMA2) nếu cần.
 - **Quản lý dữ liệu 3 tầng & Đa tài khoản:** Lưu trữ SQLite WAL tách biệt theo từng tài khoản (`accounts/<uin>_history.db`), phân tách dung lượng **Media / Bộ nhớ đệm / Hệ thống**, dọn dẹp nhanh và đổi thư mục lưu trữ.
 - **Khóa PIN 4 số & Khay hệ thống:** Đặt PIN khóa nhanh (`Ctrl+L`), tự khóa khi máy rảnh/ngủ, ẩn nội dung thông báo; hỗ trợ System Tray trên Windows & Linux.
 - **Gọi thoại & Video 1-1 thuần Rust:** Báo hiệu cuộc gọi, bắt tay ZRTP, âm thanh `cpal` + `opus` và video H.264 RTP/RTCP không cần `ZaloCall.exe`.
@@ -61,8 +62,8 @@ Tải gói dựng sẵn mới nhất tại **[GitHub Releases](https://github.co
 
 | Hệ điều hành | Gói phát hành | Cách dùng |
 | :--- | :--- | :--- |
-| **Windows** | Bộ cài `.exe` / Portable `.exe` | Chạy bộ cài hoặc mở trực tiếp `ctdozlite.exe` |
-| **macOS** | `.dmg` (`arm64`, `x86_64`, Universal) | Mở `.dmg`, kéo `ctdozlite.app` vào `/Applications` |
+| **Windows** | Bộ cài `.exe` / Portable `.exe` | Chạy bộ cài hoặc mở trực tiếp `zglass.exe` |
+| **macOS** | `.dmg` (`arm64`, `x86_64`, Universal) | Mở `.dmg`, kéo `zglass.app` vào `/Applications` |
 | **Linux** | `.deb` (chuẩn & glibc 2.31), `.rpm`, `.AppImage`, `.tar.gz` | Cài qua `apt`/`dnf` hoặc `chmod +x` rồi chạy `.AppImage` |
 
 ### Lệnh CLI thường dùng
@@ -86,7 +87,6 @@ Yêu cầu: **Rust stable**, **CMake 3.15+**, trình biên dịch C/C++ (để b
 #   libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libgtk-3-dev zenity xclip wl-clipboard ffmpeg
 
 git clone https://github.com/quanbt4567/zglass.git
-cd ctdozlite
 CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo build --release --locked --bin zglass
 ```
 
@@ -127,7 +127,7 @@ Trên Windows PowerShell: `$env:CMAKE_POLICY_VERSION_MINIMUM="3.5"; cargo build 
 | **Đỗ Mạnh Cường** | [@cuongdm75](https://github.com/cuongdm75) | Chọn thư mục tải native, tùy chỉnh UI, trả lời trích dẫn, chuyển tiếp tin nhắn & bảo toàn link card |
 | **Trần Đức Thịnh** | [@Fin12n](https://github.com/Fin12n) | Thiết kế lại thẻ tập tin, phát video trực tiếp, cải tiến UI/UX & giải mã Sync V2 protobuf |
 | **hoanglong149** | [@hoanglong149](https://github.com/hoanglong149) | Wasmtime Sync V2, chống thu hồi, tối ưu CPU/RAM, TUI + LLM Agent & cầu nối Telegram ↔ Zalo |
-| **ngxccc · TraiNguyenVan · ducseul · gr219 · GrootTheDeveloper · minhngoc2512 · Leoaxo098 · ziq3 · NamGTitm · Keinamvy · NguyenThoaizippro · thanhtrieunguyen · teexiii · Trinity030-dev · bangpham9706 · khonloi** | Cộng đồng GitHub | Pure-Rust Sync V2 ([`#274`](https://github.com/ctdoteam1110/ctdozlite/pull/274)), macOS `Cmd+V`/`NSImage` ([`#273`](https://github.com/ctdoteam1110/ctdozlite/pull/273)), đồng bộ tắt thông báo & `download_dir` ([`#269`](https://github.com/ctdoteam1110/ctdozlite/pull/269), [`#275`](https://github.com/ctdoteam1110/ctdozlite/pull/275)), zoom xem ảnh 25%/notch ([`#282`](https://github.com/ctdoteam1110/ctdozlite/pull/282)), bộ gõ Linux IME, đa tài khoản, album đa tệp, Tray, Twemoji & Polls |
+| **ngxccc · TraiNguyenVan · ducseul · gr219 · GrootTheDeveloper · minhngoc2512 · Leoaxo098 · ziq3 · NamGTitm · Keinamvy · NguyenThoaizippro · thanhtrieunguyen · teexiii · Trinity030-dev · bangpham9706 · khonloi** | Cộng đồng GitHub | Pure-Rust Sync V2 ([`#274`](https://github.com/quanbt4567/zglass/pull/274)), macOS `Cmd+V`/`NSImage` ([`#273`](https://github.com/quanbt4567/zglass/pull/273)), đồng bộ tắt thông báo & `download_dir` ([`#269`](https://github.com/quanbt4567/zglass/pull/269), [`#275`](https://github.com/quanbt4567/zglass/pull/275)), zoom xem ảnh 25%/notch ([`#282`](https://github.com/quanbt4567/zglass/pull/282)), bộ gõ Linux IME, đa tài khoản, album đa tệp, Tray, Twemoji & Polls |
 
 👉 Danh sách vinh danh đầy đủ **124+ thành viên** đóng góp mã nguồn, kiểm thử và báo lỗi: **[Bảng vàng Contributors](https://zglass.quanbt.dev/contributors.html)**.
 
