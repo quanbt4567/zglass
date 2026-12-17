@@ -29,7 +29,7 @@ fn run_async<F: std::future::Future<Output = Result<()>>>(fut: F) -> Result<()> 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("ctdozlite v{}", env!("CARGO_PKG_VERSION"));
+        println!("ZGlass v{}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if args.iter().any(|a| a == "--check-update") {
@@ -135,7 +135,7 @@ fn main() -> Result<()> {
                     anyhow::bail!("--auth set <key>: thiếu key");
                 }
                 auth::keychain_set(key.trim())?;
-                println!("Đã lưu key vào OS keychain (ctdozlite/llm-api-key).");
+                println!("Đã lưu key vào OS keychain (zglass/llm-api-key).");
                 return Ok(());
             }
             "clear" => {
@@ -222,14 +222,14 @@ fn main() -> Result<()> {
                 }
             }
             Ok(single_instance::Acquired::AlreadyRunning) if !launches_gui => {
-                eprintln!("ctdozlite đang chạy: hãy thoát ứng dụng trước khi đăng xuất.");
+                eprintln!("ZGlass đang chạy: hãy thoát ứng dụng trước khi đăng xuất.");
                 return Ok(());
             }
             Ok(single_instance::Acquired::AlreadyRunning) => {
                 // This process exits right away, so the in-memory log would lose it.
                 match single_instance::notify_running(here) {
-                    Ok(()) => println!("ℹ️ ctdozlite đang chạy, đã mở lại cửa sổ hiện có."),
-                    Err(err) => eprintln!("ctdozlite: không gọi được cửa sổ đang chạy: {err}"),
+                    Ok(()) => println!("ℹ️ ZGlass đang chạy, đã mở lại cửa sổ hiện có."),
+                    Err(err) => eprintln!("ZGlass: không gọi được cửa sổ đang chạy: {err}"),
                 }
                 return Ok(());
             }
@@ -348,12 +348,12 @@ fn main() -> Result<()> {
             return run_async(api_mcp::run_local_http_server(shared, port, cli_db));
         }
         if launch_gui {
-            std::env::set_var("CTDOZLITE_API_PORT", port.to_string());
+            std::env::set_var("ZGLASS_API_PORT", port.to_string());
         }
     }
 
     if launch_gui {
-        println!("🚀 Đang khởi chạy giao diện đồ họa ctdozlite (egui)…");
+        println!("🚀 Đang khởi chạy giao diện đồ họa ZGlass (egui)…");
         #[cfg(target_os = "windows")]
         if dev_mode {
             #[link(name = "kernel32")]
@@ -365,7 +365,7 @@ fn main() -> Result<()> {
             }
         }
         let mut viewport = eframe::egui::ViewportBuilder::default()
-            .with_app_id("ctdozlite")
+            .with_app_id("zglass")
             .with_decorations(false)
             .with_inner_size([1020.0, 700.0])
             .with_min_inner_size([480.0, 360.0])
@@ -388,7 +388,7 @@ fn main() -> Result<()> {
         // Borrowed, not moved: the guard (and its lock) must outlive the creator closure.
         let show_target = instance_guard.as_mut();
         let res = eframe::run_native(
-            "ctdozlite",
+            "ZGlass",
             native_options,
             Box::new(move |cc| {
                 if let Some(guard) = show_target {

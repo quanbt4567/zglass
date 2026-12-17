@@ -708,7 +708,7 @@ pub fn parse_github_release_value(
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| format!("ctdozlite v{latest_ver}"));
+        .unwrap_or_else(|| format!("zglass v{latest_ver}"));
 
     let release_notes = rel
         .get("body")
@@ -779,13 +779,13 @@ pub fn parse_github_release_value(
 
     if best_url.is_none() && rel.get("assets").is_none() {
         let fallback_name = match target_os {
-            "windows" => format!("ctdozlite-{latest_ver}-portable-windows-x86_64.exe"),
+            "windows" => format!("zglass-{latest_ver}-portable-windows-x86_64.exe"),
             "macos" => match target_arch {
-                "aarch64" => format!("ctdozlite-{latest_ver}-macos-arm64.dmg"),
-                "x86_64" => format!("ctdozlite-{latest_ver}-macos-x86_64.dmg"),
-                _ => format!("ctdozlite-{latest_ver}-macos.dmg"),
+                "aarch64" => format!("zglass-{latest_ver}-macos-arm64.dmg"),
+                "x86_64" => format!("zglass-{latest_ver}-macos-x86_64.dmg"),
+                _ => format!("zglass-{latest_ver}-macos.dmg"),
             },
-            _ => format!("ctdozlite-{latest_ver}-x86_64.AppImage"),
+            _ => format!("zglass-{latest_ver}-x86_64.AppImage"),
         };
         best_url = Some(format!(
             "https://github.com/{repo_slug}/releases/download/v{latest_ver}/{fallback_name}"
@@ -822,7 +822,7 @@ pub fn parse_github_release_value(
 
 /// Dispatch a non-blocking native OS desktop notification announcing a new GitHub release.
 pub fn notify_os_new_update(latest_version: &str, current_version: &str, release_title: &str) {
-    let title = format!("ctdozlite — Có bản cập nhật mới v{latest_version}");
+    let title = format!("zglass — Có bản cập nhật mới v{latest_version}");
     let body = if release_title.trim().is_empty() {
         format!("Phiên bản mới v{latest_version} đã sẵn sàng trên GitHub (hiện tại: v{current_version}). Mở ứng dụng để cập nhật tự động.")
     } else {
@@ -849,7 +849,7 @@ pub fn notify_os_new_update(latest_version: &str, current_version: &str, release
         let _ = std::process::Command::new("notify-send")
             .args([
                 "-a",
-                "ctdozlite",
+                "zglass",
                 "-i",
                 "software-update-available",
                 &title,
@@ -905,21 +905,21 @@ mod prerelease_tests {
         let beta_rel = json!({
             "tag_name": "v0.1.7-beta",
             "prerelease": true,
-            "name": "ctdozlite v0.1.7-beta",
+            "name": "zglass v0.1.7-beta",
             "body": "Beta notes",
             "assets": []
         });
-        let meta = parse_github_release_value(&beta_rel, "0.1.6", "ctdoteam1110/ctdozlite", "windows", "x86_64", false);
+        let meta = parse_github_release_value(&beta_rel, "0.1.6", "ctdoteam1110/zglass", "windows", "x86_64", false);
         assert!(!meta.has_update, "0.1.6 stable users must not be prompted for 0.1.7-beta when beta is off");
 
-        let meta_opt_in = parse_github_release_value(&beta_rel, "0.1.6", "ctdoteam1110/ctdozlite", "windows", "x86_64", true);
+        let meta_opt_in = parse_github_release_value(&beta_rel, "0.1.6", "ctdoteam1110/zglass", "windows", "x86_64", true);
         assert!(meta_opt_in.has_update, "0.1.6 user opted into beta must see 0.1.7-beta");
 
         let beta_tag_only = json!({
             "tag_name": "v0.1.7-beta",
             "assets": []
         });
-        let meta2 = parse_github_release_value(&beta_tag_only, "0.1.6", "ctdoteam1110/ctdozlite", "windows", "x86_64", false);
+        let meta2 = parse_github_release_value(&beta_tag_only, "0.1.6", "ctdoteam1110/zglass", "windows", "x86_64", false);
         assert!(!meta2.has_update, "hyphenated prerelease tag must not prompt update even without prerelease bool");
 
         let stable_017 = json!({
@@ -927,7 +927,7 @@ mod prerelease_tests {
             "prerelease": false,
             "assets": []
         });
-        let meta3 = parse_github_release_value(&stable_017, "0.1.7-beta", "ctdoteam1110/ctdozlite", "windows", "x86_64", false);
+        let meta3 = parse_github_release_value(&stable_017, "0.1.7-beta", "ctdoteam1110/zglass", "windows", "x86_64", false);
         assert!(meta3.has_update, "stable 0.1.7 must upgrade 0.1.7-beta testers");
 
         let beta_2 = json!({
@@ -935,7 +935,7 @@ mod prerelease_tests {
             "prerelease": true,
             "assets": []
         });
-        let meta4 = parse_github_release_value(&beta_2, "0.1.7-beta", "ctdoteam1110/ctdozlite", "windows", "x86_64", true);
+        let meta4 = parse_github_release_value(&beta_2, "0.1.7-beta", "ctdoteam1110/zglass", "windows", "x86_64", true);
         assert!(meta4.has_update, "0.1.7-beta.2 must upgrade 0.1.7-beta when beta is enabled");
 
         let releases = vec![beta_2.clone(), stable_017.clone(), beta_rel.clone()];

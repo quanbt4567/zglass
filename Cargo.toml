@@ -1,12 +1,12 @@
 [package]
-name = "ctdozlite"
+name = "zglass"
 version = "0.3.0"
 edition = "2021"
 authors = ["TIPC1110 <tienichpc1110@gmail.com>", "Đỗ Thành (thanhdo1110) <https://github.com/thanhdo1110>"]
-description = "ZGlass — Lightweight, high-performance native Zalo PC client written in Rust (based on ctdozlite)"
+description = "ZGlass — Lightweight, high-performance native Zalo PC client written in Rust (based on zglass)"
 repository = "https://github.com/quanbt4567/zglass"
 license = "MIT OR Apache-2.0"
-default-run = "ctdozlite"
+default-run = "zglass"
 
 [patch.crates-io]
 egui-winit = { path = "vendor/egui-winit" }
@@ -60,8 +60,8 @@ zeroize = "1"
 jxl-oxide = { version = "0.12.6", default-features = false }
 hayro = "0.10.0"
 resvg = { version = "0.51.0", default-features = false, features = ["svgz", "raster-images"] }
-ctdozlite-native-video-codec = { path = "crates/native-video-codec" }
-ctdozlite-native-video-ingress = { path = "crates/native-video-ingress" }
+zglass-native-video-codec = { path = "crates/native-video-codec" }
+zglass-native-video-ingress = { path = "crates/native-video-ingress" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # StatusNotifierItem tray icon (GNOME AppIndicator extension, KDE, XFCE); pure-Rust D-Bus via zbus.
@@ -101,7 +101,7 @@ name = "zalo_rust"
 path = "src/lib.rs"
 
 [[bin]]
-name = "ctdozlite"
+name = "zglass"
 path = "src/main.rs"
 
 [[bin]]
@@ -129,7 +129,7 @@ name = "view_feed"
 path = "src/bin/view_feed.rs"
 
 [package.metadata.deb]
-name = "ctdozlite"
+name = "zglass"
 maintainer = "TIPC1110 <tienichpc1110@gmail.com>"
 copyright = "2026, TIPC1110 <tienichpc1110@gmail.com>"
 license-file = ["LICENSE-MIT", "0"]
@@ -138,11 +138,11 @@ recommends = "ffmpeg, zenity, xclip, wl-clipboard, fonts-noto-core"
 section = "net"
 priority = "optional"
 assets = [
-    ["target/release/ctdozlite", "usr/bin/", "755"],
-    ["packaging/linux/ctdozlite", "usr/bin/", "755"],
-    ["packaging/linux/ctdozlite.desktop", "usr/share/applications/", "644"],
-    ["src/assets/app_icon.png", "usr/share/icons/hicolor/256x256/apps/ctdozlite.png", "644"],
-    ["README.md", "usr/share/doc/ctdozlite/README.md", "644"],
+    ["target/release/zglass", "usr/bin/", "755"],
+    ["packaging/linux/zglass", "usr/bin/", "755"],
+    ["packaging/linux/zglass.desktop", "usr/share/applications/", "644"],
+    ["src/assets/app_icon.png", "usr/share/icons/hicolor/256x256/apps/zglass.png", "644"],
+    ["README.md", "usr/share/doc/zglass/README.md", "644"],
 ]
 
 [features]

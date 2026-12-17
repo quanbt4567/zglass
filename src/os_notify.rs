@@ -74,7 +74,7 @@ fn dispatch(title: &str, body: &str, linux_icon: &str, mac_sound: Option<&str>) 
     {
         let _ = mac_sound;
         let _ = std::process::Command::new("notify-send")
-            .args(["-a", "ctdozlite", "-i", linux_icon, "--", &title, &body])
+            .args(["-a", "ZGlass", "-i", linux_icon, "--", &title, &body])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -94,8 +94,8 @@ fn dispatch(title: &str, body: &str, linux_icon: &str, mac_sound: Option<&str>) 
             "Add-Type -AssemblyName System.Windows.Forms; \
              $n = New-Object System.Windows.Forms.NotifyIcon; \
              $n.Icon = [System.Drawing.SystemIcons]::Information; \
-             $n.BalloonTipTitle = $env:CTDOZLITE_NOTIFY_TITLE; \
-             $n.BalloonTipText = $env:CTDOZLITE_NOTIFY_BODY; \
+             $n.BalloonTipTitle = $env:zglass_NOTIFY_TITLE; \
+             $n.BalloonTipText = $env:zglass_NOTIFY_BODY; \
              $n.Visible = $true; \
              $n.ShowBalloonTip(6000); \
              Start-Sleep -Seconds 6; \
@@ -109,8 +109,8 @@ fn dispatch(title: &str, body: &str, linux_icon: &str, mac_sound: Option<&str>) 
                 "-Command",
                 ps_script,
             ])
-            .env("CTDOZLITE_NOTIFY_TITLE", &title)
-            .env("CTDOZLITE_NOTIFY_BODY", &body)
+            .env("zglass_NOTIFY_TITLE", &title)
+            .env("zglass_NOTIFY_BODY", &body)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -146,7 +146,7 @@ pub fn notify_chat_batch(banners: &[(String, String)]) {
     }
     if banners.len() > 3 {
         notify(
-            "ctdozlite",
+            "zglass",
             &format!("… và {} hội thoại khác có tin nhắn mới", banners.len() - 3),
         );
     }

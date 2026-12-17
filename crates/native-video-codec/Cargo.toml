@@ -1,5 +1,5 @@
 [package]
-name = "ctdozlite-native-video-codec"
+name = "zglass-native-video-codec"
 version = "0.1.0"
 edition = "2021"
 publish = false

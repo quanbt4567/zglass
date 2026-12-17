@@ -1399,8 +1399,8 @@ fn packetize_zalo_au(au: &[u8], max_payload: usize) -> Vec<(u8, Vec<u8>)> {
 /// Assemble an incoming video RTP payload into a bounded `DecodeQueue`, returning `true` when
 /// loss, overflow, or reassembly error invalidates decoder state and warrants a PLI request.
 pub fn push_video_rtp_to_ingress(
-    ingress: &mut ctdozlite_native_video_ingress::ingress::VideoIngress,
-    queue: &ctdozlite_native_video_ingress::decode_queue::DecodeQueue,
+    ingress: &mut zglass_native_video_ingress::ingress::VideoIngress,
+    queue: &zglass_native_video_ingress::decode_queue::DecodeQueue,
     seq: u16,
     ts: u32,
     marker: bool,
@@ -1423,8 +1423,8 @@ pub fn push_video_rtp_to_ingress(
 struct ExtraVideoStream {
     ssrc: u32,
     tex_key: String,
-    ingress: ctdozlite_native_video_ingress::ingress::VideoIngress,
-    queue: Arc<ctdozlite_native_video_ingress::decode_queue::DecodeQueue>,
+    ingress: zglass_native_video_ingress::ingress::VideoIngress,
+    queue: Arc<zglass_native_video_ingress::decode_queue::DecodeQueue>,
     last_rx: Option<std::time::Instant>,
 }
 
@@ -2407,7 +2407,7 @@ fn run_local_preview_decoder(
     gui_tx: VideoFrameTx,
     egui_ctx: eframe::egui::Context,
 ) {
-    let Ok(mut decoder) = ctdozlite_native_video_codec::VideoDecoder::new() else {
+    let Ok(mut decoder) = zglass_native_video_codec::VideoDecoder::new() else {
         crate::voip_log::line("LPDEC", "native OpenH264 local preview init failed");
         return;
     };
@@ -2561,7 +2561,7 @@ fn run_media_loop(
     gui_tx: Option<crate::gui::GuiTx>,
     egui_ctx: Option<eframe::egui::Context>,
 ) {
-    let primary_video_queue = Arc::new(ctdozlite_native_video_ingress::decode_queue::DecodeQueue::default());
+    let primary_video_queue = Arc::new(zglass_native_video_ingress::decode_queue::DecodeQueue::default());
     let video_synced = primary_video_queue.synced.clone();
     let (cam_au_tx, cam_au_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(32);
     let want_keyframe = Arc::new(AtomicBool::new(false));
@@ -2591,7 +2591,7 @@ fn run_media_loop(
             egui_ctx,
         );
     }
-    let mut primary_video_ingress = ctdozlite_native_video_ingress::ingress::VideoIngress::new();
+    let mut primary_video_ingress = zglass_native_video_ingress::ingress::VideoIngress::new();
     let host = cpal::default_host();
     let preferred_mic = selected_mic_device();
     let (input_dev, input_dev_name) = match crate::audio::select_input_device(&host, &preferred_mic) {
@@ -3470,7 +3470,7 @@ fn run_media_loop(
                                 let tex_key = format!("call_remote_video_{stream_num}");
                                 let tex_key_cl = tex_key.clone();
                                 let queue_n = Arc::new(
-                                    ctdozlite_native_video_ingress::decode_queue::DecodeQueue::default(),
+                                    zglass_native_video_ingress::decode_queue::DecodeQueue::default(),
                                 );
                                 let queue_n_bg = queue_n.clone();
                                 let stop_vn = stop.clone();
@@ -3486,7 +3486,7 @@ fn run_media_loop(
                                 extra_vid_streams.push(ExtraVideoStream {
                                     ssrc: pkt_ssrc,
                                     tex_key,
-                                    ingress: ctdozlite_native_video_ingress::ingress::VideoIngress::new(),
+                                    ingress: zglass_native_video_ingress::ingress::VideoIngress::new(),
                                     queue: queue_n,
                                     last_rx: None,
                                 });
@@ -3632,12 +3632,12 @@ fn run_media_loop(
 
 fn run_h264_native_decoder(
     stop: Arc<AtomicBool>,
-    queue: Arc<ctdozlite_native_video_ingress::decode_queue::DecodeQueue>,
+    queue: Arc<zglass_native_video_ingress::decode_queue::DecodeQueue>,
     gui_tx: VideoFrameTx,
     egui_ctx: eframe::egui::Context,
     tex_key: String,
 ) {
-    let Ok(mut decoder) = ctdozlite_native_video_codec::VideoDecoder::new() else {
+    let Ok(mut decoder) = zglass_native_video_codec::VideoDecoder::new() else {
         crate::voip_log::line("VDEC", "native OpenH264 decoder init failed");
         return;
     };
