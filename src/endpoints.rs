@@ -74,6 +74,15 @@ pub const OSM_VIEW_BASE: &str = "https://www.openstreetmap.org";
 /// Base URL for Google Maps web viewer links.
 pub const GOOGLE_MAPS_BASE: &str = "https://www.google.com/maps";
 
+/// Official Zalo Video Creator Center web portal.
+pub const ZALO_VIDEO_CREATOR: &str = "https://video.zalo.me";
+
+/// Return whether `url` points to a Zalo Video link (`video.zalo.me` or `zalo.me/s/video`).
+pub fn is_zalo_video_link_url(url: &str) -> bool {
+    let low = url.trim().to_ascii_lowercase();
+    low.contains("video.zalo.me") || low.contains("zalo.me/s/video")
+}
+
 /// Look up a service domain by key.
 pub fn service(key: &str) -> Option<&'static str> {
     SERVICE_MAP_V3

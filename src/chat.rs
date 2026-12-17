@@ -15248,6 +15248,372 @@ pub async fn leave_group(s: &Session, grid: &str, silent: bool) -> Result<Value>
     Ok(resp)
 }
 
+/// Check whether `my_role` (`"creator"` / `"admin"` / `"member"`) may kick, block, or manage `target_role`.
+pub fn can_manage_group_member(
+    my_role: &str,
+    target_role: &str,
+    my_uid: &str,
+    target_uid: &str,
+) -> bool {
+    let me = my_uid.trim();
+    let target = target_uid.trim();
+    if target.is_empty() || (!me.is_empty() && me == target) {
+        return false;
+    }
+    if target_role == "creator" {
+        return false;
+    }
+    match my_role {
+        "creator" => true,
+        "admin" => target_role != "admin",
+        _ => false,
+    }
+}
+
+/// Format a Vietnamese error message for Zalo group member management error codes (`165`/`166`/`170`/`178`).
+pub fn format_group_member_error(code: i64, raw_msg: Option<&str>, fallback: &str) -> String {
+    match code {
+        165 => "Thành viên này không còn trong nhóm (mã 165)".into(),
+        166 => "Bạn không có quyền Trưởng/Phó nhóm để thực hiện thao tác này (mã 166)".into(),
+        170 => "Yêu cầu này không còn trong danh sách chờ duyệt (mã 170)".into(),
+        178 => "Người này đã là thành viên trong nhóm (mã 178)".into(),
+        _ => {
+            let detail = raw_msg.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(fallback);
+            format!("{detail} (mã {code})")
+        }
+    }
+}
+
+fn clean_group_member_args(grid: &str, members: &[String]) -> Result<(String, Vec<String>)> {
+    let bare_grid = canonical_group_id(grid);
+    if bare_grid.is_empty() {
+        anyhow::bail!("Mã nhóm không hợp lệ");
+    }
+    let clean_members: Vec<String> = members
+        .iter()
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .collect();
+    if clean_members.is_empty() {
+        anyhow::bail!("Chưa chọn thành viên nào");
+    }
+    Ok((bare_grid, clean_members))
+}
+
+/// Build the AES-encrypted JSON payload for `POST /api/group/kickout`.
+pub fn build_group_kickout_payload(grid: &str, members: &[String], imei: &str) -> Result<Value> {
+    let (bare_grid, clean_members) = clean_group_member_args(grid, members)?;
+    Ok(json!({
+        "grid": bare_grid,
+        "members": clean_members,
+        "imei": imei,
+    }))
+}
+
+/// Build the AES-encrypted JSON payload for `GET /api/group/blockedmems/add` or `remove`.
+pub fn build_group_blocked_members_payload(grid: &str, members: &[String]) -> Result<Value> {
+    let (bare_grid, clean_members) = clean_group_member_args(grid, members)?;
+    Ok(json!({
+        "grid": bare_grid,
+        "members": clean_members,
+    }))
+}
+
+/// Build the AES-encrypted JSON payload for `GET /api/group/pending-mems/review`.
+pub fn build_group_pending_review_payload(
+    grid: &str,
+    members: &[String],
+    approve: bool,
+) -> Result<Value> {
+    let (bare_grid, clean_members) = clean_group_member_args(grid, members)?;
+    Ok(json!({
+        "grid": bare_grid,
+        "members": clean_members,
+        "isApprove": if approve { 1 } else { 0 },
+    }))
+}
+
+/// Build the AES-encrypted JSON payload for `GET /api/group/admins/add` or `remove`.
+pub fn build_group_deputy_payload(grid: &str, members: &[String], imei: &str) -> Result<Value> {
+    let (bare_grid, clean_members) = clean_group_member_args(grid, members)?;
+    Ok(json!({
+        "grid": bare_grid,
+        "members": clean_members,
+        "imei": imei,
+    }))
+}
+
+fn unwrap_group_api_data(resp: &Value, fallback_err: &str) -> Result<Value> {
+    if let Some(code) = resp.get("error_code").and_then(Value::as_i64) {
+        if code != 0 {
+            let raw_msg = resp.get("error_message").and_then(Value::as_str);
+            anyhow::bail!("{}", format_group_member_error(code, raw_msg, fallback_err));
+        }
+    }
+    let data = resp.get("data").cloned().unwrap_or(Value::Null);
+    if let Some(s) = data.as_str() {
+        if let Ok(parsed) = serde_json::from_str::<Value>(s.trim()) {
+            return Ok(parsed);
+        }
+    }
+    Ok(data)
+}
+
+/// Parse `GET /api/group/pending-mems/list` response data into `SidebarMember` rows (`role = "pending"`).
+pub fn parse_group_pending_members(data: &Value) -> Vec<SidebarMember> {
+    let root = data.get("data").unwrap_or(data);
+    let Some(users) = root.get("users").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(users.len());
+    for u in users {
+        let uid = pick_str(u, &["uid", "id", "userId"]).unwrap_or_default();
+        if uid.is_empty() {
+            continue;
+        }
+        let name = pick_str(u, &["dpn", "dName", "displayName", "zaloName", "name"])
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("Người dùng {uid}"));
+        let avatar = pick_str(u, &["avatar", "avt", "avatar_25"])
+            .filter(|s| !s.is_empty() && !s.ends_with("/default"));
+        out.push(SidebarMember {
+            id: uid,
+            name,
+            avatar,
+            role: "pending".into(),
+        });
+    }
+    out
+}
+
+/// Parse `GET /api/group/blockedmems/list` response data into `SidebarMember` rows (`role = "blocked"`).
+pub fn parse_group_blocked_members(data: &Value) -> Vec<SidebarMember> {
+    let root = data.get("data").unwrap_or(data);
+    let Some(list) = root.get("blocked_members").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(list.len());
+    for u in list {
+        let uid = pick_str(u, &["id", "uid", "userId"]).unwrap_or_default();
+        if uid.is_empty() {
+            continue;
+        }
+        let name = pick_str(u, &["dName", "zaloName", "displayName", "dpn", "name"])
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("Người dùng {uid}"));
+        let avatar = pick_str(u, &["avatar", "avatar_25", "avt"])
+            .filter(|s| !s.is_empty() && !s.ends_with("/default"));
+        out.push(SidebarMember {
+            id: uid,
+            name,
+            avatar,
+            role: "blocked".into(),
+        });
+    }
+    out
+}
+
+/// Kick one or more members out of a Zalo group (`POST /api/group/kickout`).
+pub async fn remove_group_members(
+    s: &Session,
+    grid: &str,
+    members: &[String],
+) -> Result<Vec<String>> {
+    if s.login.is_none() {
+        anyhow::bail!("Chưa đăng nhập");
+    }
+    let body = build_group_kickout_payload(grid, members, &s.imei)?;
+    let params = s.encoded_params(&body)?;
+    let url = format!("{}/api/group/kickout?{}", s.domains.group, s.common_params());
+    let resp = s.post_form(&url, format!("params={params}")).await?;
+    let resp = s.maybe_decrypt(resp, s.session_key_bytes()).await;
+    let data = unwrap_group_api_data(&resp, "Không thể xóa thành viên khỏi nhóm")?;
+    let error_members: Vec<String> = data
+        .get("errorMembers")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(error_members)
+}
+
+/// Block one or more members from a Zalo group (`GET /api/group/blockedmems/add`).
+pub async fn add_group_blocked_members(
+    s: &Session,
+    grid: &str,
+    members: &[String],
+) -> Result<()> {
+    if s.login.is_none() {
+        anyhow::bail!("Chưa đăng nhập");
+    }
+    let body = build_group_blocked_members_payload(grid, members)?;
+    let params = s.encoded_params(&body)?;
+    let url = format!(
+        "{}/api/group/blockedmems/add?{}&params={params}",
+        s.domains.group,
+        s.common_params()
+    );
+    let resp = s.get(&url).await?;
+    let resp = s.maybe_decrypt(resp, s.session_key_bytes()).await;
+    let _ = unwrap_group_api_data(&resp, "Không thể chặn thành viên khỏi nhóm")?;
+    Ok(())
+}
+
+/// Unblock one or more previously blocked members from a Zalo group (`GET /api/group/blockedmems/remove`).
+pub async fn remove_group_blocked_members(
+    s: &Session,
+    grid: &str,
+    members: &[String],
+) -> Result<()> {
+    if s.login.is_none() {
+        anyhow::bail!("Chưa đăng nhập");
+    }
+    let body = build_group_blocked_members_payload(grid, members)?;
+    let params = s.encoded_params(&body)?;
+    let url = format!(
+        "{}/api/group/blockedmems/remove?{}&params={params}",
+        s.domains.group,
+        s.common_params()
+    );
+    let resp = s.get(&url).await?;
+    let resp = s.maybe_decrypt(resp, s.session_key_bytes()).await;
+    let _ = unwrap_group_api_data(&resp, "Không thể bỏ chặn thành viên")?;
+    Ok(())
+}
+
+/// Fetch blocked members of a Zalo group (`GET /api/group/blockedmems/list`).
+pub async fn fetch_group_blocked_members(
+    s: &Session,
+    grid: &str,
+    page: u32,
+    count: u32,
+) -> Result<Vec<SidebarMember>> {
+    if s.login.is_none() {
+        anyhow::bail!("Chưa đăng nhập");
+    }
+    let bare_grid = canonical_group_id(grid);
+    if bare_grid.is_empty() {
+        anyhow::bail!("Mã nhóm không hợp lệ");
+    }
+    let body = json!({
+        "grid": bare_grid,
+        "page": page.max(1),
+        "count": count.clamp(1, 100),
+        "imei": s.imei,
+    });
+    let params = s.encoded_params(&body)?;
+    let url = format!(
+        "{}/api/group/blockedmems/list?{}&params={params}",
+        s.domains.group,
+        s.common_params()
+    );
+    let resp = s.get(&url).await?;
+    let resp = s.maybe_decrypt(resp, s.session_key_bytes()).await;
+    let data = unwrap_group_api_data(&resp, "Không tải được danh sách thành viên bị chặn")?;
+    Ok(parse_group_blocked_members(&data))
+}
+
+/// Fetch pending join requests for a Zalo group (`GET /api/group/pending-mems/list`).
+pub async fn fetch_group_pending_members(s: &Session, grid: &str) -> Result<Vec<SidebarMember>> {
+    if s.login.is_none() {
+        anyhow::bail!("Chưa đăng nhập");
+    }
+    let bare_grid = canonical_group_id(grid);
+    if bare_grid.is_empty() {
+        anyhow::bail!("Mã nhóm không hợp lệ");
+    }
+    let body = json!({
+        "grid": bare_grid,
+        "imei": s.imei,
+    });
+    let params = s.encoded_params(&body)?;
+    let url = format!(
+        "{}/api/group/pending-mems/list?{}&params={params}",
+        s.domains.group,
+        s.common_params()
+    );
+    let resp = s.get(&url).await?;
+    let resp = s.maybe_decrypt(resp, s.session_key_bytes()).await;
+    let data = unwrap_group_api_data(&resp, "Không tải được danh sách chờ duyệt")?;
+    Ok(parse_group_pending_members(&data))
+}
+
+/// Approve or reject pending member join requests (`GET /api/group/pending-mems/review`).
+pub async fn review_group_pending_members(
+    s: &Session,
+    grid: &str,
+    members: &[String],
+    approve: bool,
+) -> Result<()> {
+    if s.login.is_none() {
+        anyhow::bail!("Chưa đăng nhập");
+    }
+    let body = build_group_pending_review_payload(grid, members, approve)?;
+    let params = s.encoded_params(&body)?;
+    let url = format!(
+        "{}/api/group/pending-mems/review?{}&params={params}",
+        s.domains.group,
+        s.common_params()
+    );
+    let resp = s.get(&url).await?;
+    let resp = s.maybe_decrypt(resp, s.session_key_bytes()).await;
+    let data = unwrap_group_api_data(
+        &resp,
+        if approve {
+            "Không thể duyệt thành viên vào nhóm"
+        } else {
+            "Không thể từ chối yêu cầu vào nhóm"
+        },
+    )?;
+    if let Some(obj) = data.as_object() {
+        for status_v in obj.values() {
+            if let Some(code) = status_v.as_i64() {
+                if code != 0 {
+                    anyhow::bail!(
+                        "{}",
+                        format_group_member_error(code, None, "Thao tác duyệt thành viên thất bại")
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Grant or revoke group deputy (admin) role (`GET /api/group/admins/add` or `remove`).
+pub async fn set_group_deputy(
+    s: &Session,
+    grid: &str,
+    members: &[String],
+    add: bool,
+) -> Result<()> {
+    if s.login.is_none() {
+        anyhow::bail!("Chưa đăng nhập");
+    }
+    let body = build_group_deputy_payload(grid, members, &s.imei)?;
+    let params = s.encoded_params(&body)?;
+    let action = if add { "add" } else { "remove" };
+    let url = format!(
+        "{}/api/group/admins/{action}?{}&params={params}",
+        s.domains.group,
+        s.common_params()
+    );
+    let resp = s.get(&url).await?;
+    let resp = s.maybe_decrypt(resp, s.session_key_bytes()).await;
+    let _ = unwrap_group_api_data(
+        &resp,
+        if add {
+            "Không thể bổ nhiệm Phó nhóm"
+        } else {
+            "Không thể gỡ quyền Phó nhóm"
+        },
+    )?;
+    Ok(())
+}
+
 /// Entry in Zalo's archived chat list (`/api/archivedchat/list` and `/api/archivedchat/update`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ArchivedChatItem {

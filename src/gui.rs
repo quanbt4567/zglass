@@ -24,6 +24,7 @@ use crate::session::Session;
 mod app_lock_ui;
 pub(crate) mod attachments;
 mod color_emoji;
+mod glass_shader;
 pub(crate) mod messages;
 mod modals;
 mod poll_card;
@@ -37,6 +38,7 @@ mod windows_tray;
 pub(crate) mod worker;
 pub(crate) mod workspace;
 
+pub use theme::verify_liquid_glass_palettes_wcag;
 pub use workspace::sanitize_sidebar_preview_text;
 pub use messages::{
     classify_oa_banner_state, compute_oa_banner_size, compute_oa_card_width,
@@ -815,6 +817,17 @@ pub fn startup_selected_thread_index(threads: &[Thread], hidden: &HashSet<String
         .map(|(index, _)| index)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupMemberActionKind {
+    Kick,
+    Block,
+    Unblock,
+    ApprovePending,
+    RejectPending,
+    AddDeputy,
+    RemoveDeputy,
+}
+
 pub enum GuiEvent {
     /// Result of a Settings folder/file picker run on a background thread.
     SettingsPathPicked {
@@ -993,6 +1006,20 @@ pub enum GuiEvent {
     GroupMembersLoaded {
         group_id: String,
         members: Vec<crate::chat::SidebarMember>,
+    },
+    GroupPendingMembersLoaded {
+        group_id: String,
+        result: Result<Vec<crate::chat::SidebarMember>, String>,
+    },
+    GroupBlockedMembersLoaded {
+        group_id: String,
+        result: Result<Vec<crate::chat::SidebarMember>, String>,
+    },
+    GroupMemberActionFinished {
+        group_id: String,
+        action: GroupMemberActionKind,
+        member_ids: Vec<String>,
+        result: Result<String, String>,
     },
     PhoneLookupSuccess(crate::chat::PhoneLookupResult),
     PhoneLookupFailed(String),
@@ -1794,9 +1821,21 @@ pub(crate) struct VideoPlayerModal {
     pub play_on_download: bool,
     pub cached_path: Option<std::path::PathBuf>,
 }
+/// One playable video (or Zalo Video link) collected from chat history for the Diary "Zalo Video" tab.
+#[derive(Debug, Clone)]
+pub(crate) struct FeedVideoEntry {
+    pub url: String,
+    pub thumb: String,
+    pub title: String,
+    pub sender: String,
+    pub thread_name: String,
+    pub ts: i64,
+    pub is_zalo_video_link: bool,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FeedModalTab {
     Profile,
+    ZaloVideo,
     Avatars,
     Packet50001,
 }
@@ -1988,7 +2027,13 @@ pub(crate) struct AppSettings {
     friend_src_group: bool,
     friend_src_card: bool,
     pub(crate) theme_mode: String, // "light" | "dark" | "system"
+    #[serde(default = "settings_default_true")]
+    pub(crate) liquid_glass: bool,
     pub(crate) use_avatar_as_wallpaper: bool,
+    #[serde(default)]
+    pub(crate) global_wallpaper_path: String,
+    #[serde(default)]
+    pub(crate) chat_wallpapers: HashMap<String, String>,
     pub(crate) font_family: String,
     pub(crate) font_scale: f32,
     #[serde(default = "default_scroll_speed")]
@@ -2108,7 +2153,10 @@ impl Default for AppSettings {
             friend_src_group: true,
             friend_src_card: true,
             theme_mode: "dark".into(),
+            liquid_glass: true,
             use_avatar_as_wallpaper: false,
+            global_wallpaper_path: String::new(),
+            chat_wallpapers: HashMap::new(),
             font_family: "default".into(),
             font_scale: 1.0,
             scroll_speed: default_scroll_speed(),
@@ -2802,6 +2850,7 @@ pub struct ZaloGuiApp {
     sticker_dock_scroll_delta: f32,
     sticker_picker_last_rect: Option<Rect>,
     sticker_textures: HashMap<String, TextureHandle>,
+    wallpaper_textures: HashMap<String, Option<TextureHandle>>,
     texture_lru: crate::media_resources::ResourceLru,
     last_frame_textures: HashSet<String>,
     loading_stickers: HashSet<String>,
@@ -2860,6 +2909,10 @@ pub struct ZaloGuiApp {
     checking_friend_status: HashSet<String>,
     group_members_map: HashMap<String, Vec<crate::chat::SidebarMember>>,
     fetching_group_members: HashSet<String>,
+    group_pending_members_map: HashMap<String, Vec<crate::chat::SidebarMember>>,
+    fetching_group_pending_members: HashSet<String>,
+    group_blocked_members_map: HashMap<String, Vec<crate::chat::SidebarMember>>,
+    fetching_group_blocked_members: HashSet<String>,
     group_member_search: String,
     /// Group Workspace: ghi chú đang sửa theo thread (thread_id → text).
     group_note_drafts: HashMap<String, String>,
@@ -2962,6 +3015,10 @@ pub struct ZaloGuiApp {
     feed_items: Vec<crate::feed::FeedItem>,
     feed_friend_profiles: Vec<crate::feed::SocialUserProfile>,
     feed_search_query: String,
+    feed_quick_note: String,
+    feed_videos: Vec<FeedVideoEntry>,
+    feed_videos_loaded: bool,
+    feed_video_filter: u8,
     feed_pkt_owner_id: String,
     feed_pkt_viewer_id: String,
     feed_pkt_tab: u32,
@@ -3131,7 +3188,10 @@ impl ZaloGuiApp {
             loaded_settings.block_seen,
         );
         let dark_mode = resolve_dark_mode(&loaded_settings.theme_mode, &cc.egui_ctx);
-        let mut initial_palette = ThemePalette::load_with_custom_override(dark_mode);
+        let mut initial_palette = ThemePalette::load_with_custom_override(
+            dark_mode,
+            loaded_settings.liquid_glass,
+        );
         initial_palette.apply_custom_colors(
             loaded_settings.custom_primary_color.as_deref(),
             loaded_settings.custom_accent_color.as_deref(),
@@ -3323,6 +3383,7 @@ impl ZaloGuiApp {
             sticker_dock_scroll_delta: 0.0,
             sticker_picker_last_rect: None,
             sticker_textures: HashMap::new(),
+            wallpaper_textures: HashMap::new(),
             texture_lru: crate::media_resources::ResourceLru::new(24 * 1024 * 1024),
             last_frame_textures: HashSet::new(),
             loading_stickers: HashSet::new(),
@@ -3378,6 +3439,10 @@ impl ZaloGuiApp {
             checking_friend_status: HashSet::new(),
             group_members_map: HashMap::new(),
             fetching_group_members: HashSet::new(),
+            group_pending_members_map: HashMap::new(),
+            fetching_group_pending_members: HashSet::new(),
+            group_blocked_members_map: HashMap::new(),
+            fetching_group_blocked_members: HashSet::new(),
             group_member_search: String::new(),
             group_note_drafts: HashMap::new(),
             group_note_loaded: HashSet::new(),
@@ -3457,6 +3522,10 @@ impl ZaloGuiApp {
             feed_items: Vec::new(),
             feed_friend_profiles: Vec::new(),
             feed_search_query: String::new(),
+            feed_quick_note: String::new(),
+            feed_videos: Vec::new(),
+            feed_videos_loaded: false,
+            feed_video_filter: 0,
             feed_pkt_owner_id: String::new(),
             feed_pkt_viewer_id: String::new(),
             feed_pkt_tab: 0,
@@ -4286,6 +4355,76 @@ impl ZaloGuiApp {
         }
     }
 
+    /// Open a video URL in `VideoPlayerModal`, downloading it to the local cache off the UI thread when needed.
+    pub(super) fn open_video_in_player(
+        &mut self,
+        url: String,
+        title: String,
+        sender: String,
+        time: String,
+        thumb_key: Option<String>,
+    ) {
+        let hash = crate::crypto::md5_hex(&url);
+        let temp_path = crate::storage_manager::ensure_media_category_dir(
+            &self.user_uin,
+            crate::storage_manager::MediaCategory::Videos,
+        )
+        .join(format!("zlite_video_{hash}.mp4"));
+        let is_cached = temp_path.exists()
+            && std::fs::metadata(&temp_path)
+                .map(|m| m.len() > 0)
+                .unwrap_or(false);
+        let cached_path = if is_cached {
+            Some(temp_path.clone())
+        } else {
+            None
+        };
+
+        self.video_player = Some(VideoPlayerModal {
+            url: url.clone(),
+            title,
+            sender,
+            time,
+            thumb_key,
+            is_downloaded: is_cached,
+            is_downloading: !is_cached,
+            play_on_download: !is_cached,
+            cached_path,
+        });
+
+        if is_cached {
+            let _ = open_external_url(temp_path.to_str().unwrap_or(&url));
+            self.show_toast("🎬 Đang phát video bằng Windows Media Player…");
+        } else if !url.is_empty() && (url.starts_with("http://") || url.starts_with("https://")) {
+            self.show_toast("⏳ Đang tải video để phát…");
+            let url_clone = url;
+            let target_path = temp_path;
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+                if let Ok(rt) = rt {
+                    rt.block_on(async {
+                        let client = reqwest::Client::builder()
+                            .timeout(std::time::Duration::from_secs(60))
+                            .build();
+                        if let Ok(client) = client {
+                            if let Ok(resp) = client.get(&url_clone).send().await {
+                                if resp.status().is_success() {
+                                    if let Ok(bytes) = resp.bytes().await {
+                                        if !bytes.is_empty() {
+                                            let _ = std::fs::write(&target_path, &bytes);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+        }
+    }
+
     /// Ask the worker to save a photo/video into the configured download directory, ignoring
     /// repeat clicks while the same URL is still being saved.
     pub(super) fn save_media(&mut self, url: String, file_name: String) {
@@ -4374,7 +4513,10 @@ impl ZaloGuiApp {
     }
 
     pub(super) fn refresh_cached_palette(&mut self) {
-        let mut pal = ThemePalette::load_with_custom_override(self.dark_mode);
+        let mut pal = ThemePalette::load_with_custom_override(
+            self.dark_mode,
+            self.settings.liquid_glass,
+        );
         pal.apply_custom_colors(
             self.settings.custom_primary_color.as_deref(),
             self.settings.custom_accent_color.as_deref(),
@@ -4382,6 +4524,89 @@ impl ZaloGuiApp {
             self.settings.custom_bubble_in_bg.as_deref(),
         );
         self.cached_palette = pal;
+    }
+
+    /// Open a remote avatar/cover image URL inside the built-in full-screen `ImageViewerModal`.
+    pub(super) fn open_avatar_in_viewer(&mut self, url: &str, title: String, sender: String) {
+        let clean = url.trim();
+        if clean.is_empty() || clean.ends_with("/default") {
+            self.show_toast("Chưa có ảnh đại diện để xem");
+            return;
+        }
+        let tex_key = avatar_cache_key(clean)
+            .unwrap_or_else(|| format!("av_{}", crate::crypto::md5_hex(clean)));
+        self.request_sticker_image(tex_key.clone(), clean.to_string());
+        let hd_tex_key = self.request_hd_texture(clean);
+        self.image_viewer = Some(ImageViewerModal {
+            tex_key,
+            hd_tex_key,
+            full_url: clean.to_string(),
+            title,
+            sender,
+            time: String::new(),
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+            gallery: Vec::new(),
+            gallery_index: 0,
+        });
+    }
+
+    /// Launch the non-blocking native file dialog to pick a local wallpaper image.
+    pub(super) fn trigger_pick_wallpaper(&mut self, ctx: &egui::Context, purpose: PickPurpose) {
+        if self.settings_pick_in_flight {
+            return;
+        }
+        self.settings_pick_in_flight = true;
+        let tx = GuiTx::new(self.event_tx.clone(), ctx.clone());
+        let uin = self.user_uin.clone();
+        let epoch = crate::account_manager::account_epoch();
+        std::thread::spawn(move || {
+            let pick = match attachments::pick_single_file() {
+                Some(p) => FolderPick::Picked(p),
+                None => FolderPick::Cancelled,
+            };
+            let _ = tx.send(GuiEvent::SettingsPathPicked {
+                uin,
+                epoch,
+                purpose,
+                pick,
+            });
+        });
+    }
+
+    /// Load and cache a local wallpaper image as a GPU texture (downscaled to max 1920px to keep RAM/VRAM low).
+    pub(super) fn resolve_local_wallpaper_texture(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+    ) -> Option<TextureHandle> {
+        let clean = path.trim();
+        if clean.is_empty() {
+            return None;
+        }
+        if let Some(cached) = self.wallpaper_textures.get(clean) {
+            return cached.clone();
+        }
+        let tex = std::fs::read(clean)
+            .ok()
+            .and_then(|bytes| image::load_from_memory(&bytes).ok())
+            .map(|img| {
+                let resized = if img.width() > 1920 || img.height() > 1920 {
+                    img.resize(1920, 1920, image::imageops::FilterType::Triangle)
+                } else {
+                    img
+                };
+                let rgba = resized.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                ctx.load_texture(
+                    format!("wp_{}", crate::crypto::md5_hex(clean)),
+                    color_image,
+                    TextureOptions::LINEAR,
+                )
+            });
+        self.wallpaper_textures.insert(clean.to_string(), tex.clone());
+        tex
     }
 
     fn palette(&self) -> ThemePalette {
@@ -4616,6 +4841,9 @@ impl ZaloGuiApp {
         crate::mem_compact::cap_hash_map(&mut self.composer_sticker_cache, 48, None);
         crate::mem_compact::cap_hash_map(&mut self.sticker_pack_items, 16, None);
         crate::mem_compact::cap_hash_map(&mut self.group_members_map, 48, active_tid.as_ref());
+        crate::mem_compact::cap_hash_map(&mut self.group_pending_members_map, 24, active_tid.as_ref());
+        crate::mem_compact::cap_hash_map(&mut self.group_blocked_members_map, 24, active_tid.as_ref());
+        crate::mem_compact::cap_hash_map(&mut self.wallpaper_textures, 8, None);
         crate::mem_compact::cap_hash_map(&mut self.group_stats_cache, 24, active_tid.as_ref());
         crate::mem_compact::cap_hash_map(&mut self.edit_history_cache, 48, None);
         crate::mem_compact::cap_hash_map(&mut self.failed_stickers, 384, None);
@@ -7864,6 +8092,114 @@ impl ZaloGuiApp {
                     }
                     self.group_members_map.insert(group_id, members);
                 }
+                GuiEvent::GroupPendingMembersLoaded { group_id, result } => {
+                    self.fetching_group_pending_members.remove(&group_id);
+                    match result {
+                        Ok(members) => {
+                            for m in &members {
+                                if let Some(ref ava_url) = m.avatar {
+                                    if let Some(key) = avatar_cache_key(ava_url) {
+                                        self.request_sticker_image(key, ava_url.clone());
+                                    }
+                                }
+                            }
+                            self.group_pending_members_map.insert(group_id, members);
+                        }
+                        Err(e) => {
+                            self.group_pending_members_map.entry(group_id).or_default();
+                            if !e.contains("166") {
+                                self.show_toast(e);
+                            }
+                        }
+                    }
+                }
+                GuiEvent::GroupBlockedMembersLoaded { group_id, result } => {
+                    self.fetching_group_blocked_members.remove(&group_id);
+                    match result {
+                        Ok(members) => {
+                            for m in &members {
+                                if let Some(ref ava_url) = m.avatar {
+                                    if let Some(key) = avatar_cache_key(ava_url) {
+                                        self.request_sticker_image(key, ava_url.clone());
+                                    }
+                                }
+                            }
+                            self.group_blocked_members_map.insert(group_id, members);
+                        }
+                        Err(e) => {
+                            self.group_blocked_members_map.entry(group_id).or_default();
+                            if !e.contains("166") {
+                                self.show_toast(e);
+                            }
+                        }
+                    }
+                }
+                GuiEvent::GroupMemberActionFinished {
+                    group_id,
+                    action,
+                    member_ids,
+                    result,
+                } => match result {
+                    Ok(ok_msg) => {
+                        self.show_toast(ok_msg);
+                        match action {
+                            GroupMemberActionKind::Kick | GroupMemberActionKind::Block => {
+                                if let Some(list) = self.group_members_map.get_mut(&group_id) {
+                                    list.retain(|m| !member_ids.iter().any(|id| id == &m.id));
+                                }
+                                if let Some(t) = self.threads.iter_mut().find(|th| th.id == group_id) {
+                                    t.presentation
+                                        .members
+                                        .retain(|m| !member_ids.iter().any(|id| id == &m.id));
+                                    t.presentation.member_count = Some(t.presentation.members.len() as u64);
+                                }
+                                if let Some(tx) = WORKER_TX.get() {
+                                    let _ = tx.send(WorkerCmd::FetchGroupMembers {
+                                        group_id: group_id.clone(),
+                                    });
+                                    self.fetching_group_members.insert(group_id.clone());
+                                    if matches!(action, GroupMemberActionKind::Block) {
+                                        let _ = tx.send(WorkerCmd::FetchGroupBlockedMembers {
+                                            group_id: group_id.clone(),
+                                        });
+                                        self.fetching_group_blocked_members.insert(group_id);
+                                    }
+                                }
+                            }
+                            GroupMemberActionKind::Unblock => {
+                                if let Some(list) = self.group_blocked_members_map.get_mut(&group_id) {
+                                    list.retain(|m| !member_ids.iter().any(|id| id == &m.id));
+                                }
+                            }
+                            GroupMemberActionKind::ApprovePending
+                            | GroupMemberActionKind::RejectPending => {
+                                if let Some(list) = self.group_pending_members_map.get_mut(&group_id) {
+                                    list.retain(|m| !member_ids.iter().any(|id| id == &m.id));
+                                }
+                                if matches!(action, GroupMemberActionKind::ApprovePending) {
+                                    if let Some(tx) = WORKER_TX.get() {
+                                        let _ = tx.send(WorkerCmd::FetchGroupMembers {
+                                            group_id: group_id.clone(),
+                                        });
+                                        self.fetching_group_members.insert(group_id);
+                                    }
+                                }
+                            }
+                            GroupMemberActionKind::AddDeputy
+                            | GroupMemberActionKind::RemoveDeputy => {
+                                if let Some(tx) = WORKER_TX.get() {
+                                    let _ = tx.send(WorkerCmd::FetchGroupMembers {
+                                        group_id: group_id.clone(),
+                                    });
+                                    self.fetching_group_members.insert(group_id);
+                                }
+                            }
+                        }
+                    }
+                    Err(err_msg) => {
+                        self.show_toast(err_msg);
+                    }
+                },
                 GuiEvent::FriendStatusChecked {
                     user_id,
                     status,
@@ -9868,7 +10204,7 @@ impl ZaloGuiApp {
 
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new("ctdozlite")
+                        RichText::new("ZGlass")
                             .color(pal.text_primary)
                             .size(13.5)
                             .strong(),

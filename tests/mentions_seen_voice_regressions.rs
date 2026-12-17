@@ -389,3 +389,66 @@ fn voice_normalization_and_db_meter_boost_quiet_usb_mic_signal() {
     zalo_rust::audio::normalize_voice_pcm(&mut silence);
     assert!(silence.iter().all(|&s| s == 0.0));
 }
+
+#[test]
+fn liquid_glass_dark_and_light_palettes_pass_wcag_aa_contrast() {
+    zalo_rust::gui::verify_liquid_glass_palettes_wcag()
+        .expect("Liquid Glass palettes must maintain >= 4.5:1 text contrast");
+}
+
+#[test]
+fn group_member_management_payloads_parsers_and_role_permissions_match_zalo_contract() {
+    assert!(zalo_rust::chat::can_manage_group_member("creator", "admin", "1", "2"));
+    assert!(zalo_rust::chat::can_manage_group_member("creator", "member", "1", "3"));
+    assert!(zalo_rust::chat::can_manage_group_member("admin", "member", "2", "3"));
+    assert!(!zalo_rust::chat::can_manage_group_member("admin", "admin", "2", "4"));
+    assert!(!zalo_rust::chat::can_manage_group_member("admin", "creator", "2", "1"));
+    assert!(!zalo_rust::chat::can_manage_group_member("member", "member", "3", "4"));
+    assert!(!zalo_rust::chat::can_manage_group_member("creator", "creator", "1", "1"));
+
+    let kick = zalo_rust::chat::build_group_kickout_payload("g987654", &["222".into()], "imei-1")
+        .expect("kick payload");
+    assert_eq!(kick["grid"], "987654");
+    assert_eq!(kick["members"], json!(["222"]));
+    assert_eq!(kick["imei"], "imei-1");
+
+    let blk = zalo_rust::chat::build_group_blocked_members_payload("group_987654", &["333".into()])
+        .expect("block payload");
+    assert_eq!(blk["grid"], "987654");
+    assert_eq!(blk["members"], json!(["333"]));
+
+    let rev = zalo_rust::chat::build_group_pending_review_payload("g987654", &["444".into()], true)
+        .expect("review payload");
+    assert_eq!(rev["grid"], "987654");
+    assert_eq!(rev["members"], json!(["444"]));
+    assert_eq!(rev["isApprove"], 1);
+
+    let dep = zalo_rust::chat::build_group_deputy_payload("g987654", &["555".into()], "imei-2")
+        .expect("deputy payload");
+    assert_eq!(dep["grid"], "987654");
+    assert_eq!(dep["members"], json!(["555"]));
+
+    let pending_json = json!({
+        "users": [
+            { "uid": "444", "dpn": "Minh Anh", "avatar": "https://cdn.example/a.jpg" }
+        ]
+    });
+    let pending = zalo_rust::chat::parse_group_pending_members(&pending_json);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, "444");
+    assert_eq!(pending[0].name, "Minh Anh");
+    assert_eq!(pending[0].role, "pending");
+
+    let blocked_json = json!({
+        "blocked_members": [
+            { "id": "333", "dName": "Spam User", "avatar": "https://cdn.example/s.jpg" }
+        ]
+    });
+    let blocked = zalo_rust::chat::parse_group_blocked_members(&blocked_json);
+    assert_eq!(blocked.len(), 1);
+    assert_eq!(blocked[0].id, "333");
+    assert_eq!(blocked[0].name, "Spam User");
+    assert_eq!(blocked[0].role, "blocked");
+
+    assert!(zalo_rust::chat::format_group_member_error(166, None, "err").contains("166"));
+}

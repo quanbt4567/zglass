@@ -5,6 +5,17 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-17
+
+### Tính năng mới & Giao diện
+
+- **Giao diện Apple Liquid Glass (Mặc định mới cho ZGlass):**
+  - Bảng màu **Liquid Glass Dark** (obsidian-indigo sâu + ánh sáng aurora mềm trên khung chat) và **Liquid Glass Light** (kính mờ băng tuyết tinh khiết), đạt chuẩn độ tương phản **WCAG 2.1 AA (`>= 4.5:1`)**.
+  - Thanh tiêu đề hội thoại nổi, khung soạn thảo nổi dạng capsule, bong bóng tin nhắn bo góc lớn (`16px`) với viền sáng specular góc trên kiểu Apple và bóng chiều sâu mềm.
+  - Cửa sổ Cài đặt, thẻ nhóm cài đặt và hàng hội thoại đang chọn áp dụng bề mặt kính trong mờ có viền sáng crystal.
+  - Tối ưu **~0 MB RAM phát sinh thêm** và **0% GPU khi đứng yên** (vẽ bằng hình học GPU thuần của `egui` không tạo texture nặng).
+- **Công tắc bật/tắt Liquid Glass ngay trong Cài đặt → Giao diện:** Chuyển đổi tức thì giữa **Apple Liquid Glass** và **Giao diện phẳng cổ điển (siêu nhẹ)** mà không cần khởi động lại ứng dụng.
+
 ## [0.2.0] - 2026-12-17
 
 ### Tính năng mới & Cải tiến

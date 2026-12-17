@@ -545,12 +545,14 @@ pub enum FolderPick {
 }
 
 /// Which Settings action a background picker result belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PickPurpose {
     DownloadDir,
     StorageRoot,
     MigrateDir,
     MigrateFile,
+    GlobalWallpaper,
+    ThreadWallpaper(String),
 }
 
 pub(super) fn pick_native_folder_dialog_result(title: &str) -> FolderPick {
@@ -6667,13 +6669,24 @@ pub(super) fn render_chat_bubble(
                 } else if is_anti_recalled_msg {
                     Stroke::new(1.2_f32, pal.warning)
                 } else if call_card_opt.is_some() {
-                    Stroke::new(1.0_f32, pal.border)
+                    Stroke::new(1.0_f32, pal.glass_rim_edge)
+                } else if pal.is_glass {
+                    Stroke::NONE
                 } else if !pal.is_dark {
                     Stroke::new(1.0_f32, Color32::from_rgb(199, 224, 255))
                 } else {
                     Stroke::NONE
                 };
-                let rounding = Rounding::same(12.0);
+                let rounding = if pal.is_glass {
+                    Rounding {
+                        nw: 18.0,
+                        ne: 18.0,
+                        sw: 18.0,
+                        se: 6.0,
+                    }
+                } else {
+                    Rounding::same(12.0)
+                };
 
                 let mut card_action = None;
                 let mut quote_action = None;
@@ -6888,11 +6901,20 @@ pub(super) fn render_chat_bubble(
             } else if is_anti_recalled_msg {
                 Stroke::new(1.2_f32, pal.warning)
             } else if call_card_opt.is_some() {
-                Stroke::new(1.0_f32, pal.border)
+                Stroke::new(1.0_f32, pal.glass_rim_edge)
             } else {
                 Stroke::new(1.0_f32, pal.bubble_in_border)
             };
-            let rounding = Rounding::same(12.0);
+            let rounding = if pal.is_glass {
+                Rounding {
+                    nw: 18.0,
+                    ne: 18.0,
+                    sw: 6.0,
+                    se: 18.0,
+                }
+            } else {
+                Rounding::same(12.0)
+            };
 
             ui.vertical(|ui| {
                 ui.set_max_width(total_bubble_w);

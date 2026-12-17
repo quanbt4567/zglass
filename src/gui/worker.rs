@@ -980,6 +980,39 @@ pub enum WorkerCmd {
     FetchGroupMembers {
         group_id: String,
     },
+    FetchGroupPendingMembers {
+        group_id: String,
+    },
+    FetchGroupBlockedMembers {
+        group_id: String,
+    },
+    KickGroupMember {
+        group_id: String,
+        member_id: String,
+        member_name: String,
+    },
+    BlockGroupMember {
+        group_id: String,
+        member_id: String,
+        member_name: String,
+    },
+    UnblockGroupMember {
+        group_id: String,
+        member_id: String,
+        member_name: String,
+    },
+    ReviewGroupPendingMembers {
+        group_id: String,
+        member_ids: Vec<String>,
+        label: String,
+        approve: bool,
+    },
+    SetGroupDeputy {
+        group_id: String,
+        member_id: String,
+        member_name: String,
+        add: bool,
+    },
     FetchMySocialAvatars {
         page: u32,
         count: u32,
@@ -8389,6 +8422,202 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 let _ = gui_tx_clone.send(GuiEvent::GroupMembersLoaded {
                                     group_id,
                                     members: Vec::new(),
+                                });
+                                ctx_clone.request_repaint();
+                            });
+                        }
+                        WorkerCmd::FetchGroupPendingMembers { group_id } => {
+                            let session_clone = session.clone();
+                            let gui_tx_clone = gui_tx.clone();
+                            let ctx_clone = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let s = session_clone.lock().await.clone();
+                                let result = crate::chat::fetch_group_pending_members(&s, &group_id)
+                                    .await
+                                    .map_err(|e| e.to_string());
+                                let _ = gui_tx_clone.send(GuiEvent::GroupPendingMembersLoaded {
+                                    group_id,
+                                    result,
+                                });
+                                ctx_clone.request_repaint();
+                            });
+                        }
+                        WorkerCmd::FetchGroupBlockedMembers { group_id } => {
+                            let session_clone = session.clone();
+                            let gui_tx_clone = gui_tx.clone();
+                            let ctx_clone = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let s = session_clone.lock().await.clone();
+                                let result = crate::chat::fetch_group_blocked_members(&s, &group_id, 1, 50)
+                                    .await
+                                    .map_err(|e| e.to_string());
+                                let _ = gui_tx_clone.send(GuiEvent::GroupBlockedMembersLoaded {
+                                    group_id,
+                                    result,
+                                });
+                                ctx_clone.request_repaint();
+                            });
+                        }
+                        WorkerCmd::KickGroupMember {
+                            group_id,
+                            member_id,
+                            member_name,
+                        } => {
+                            let session_clone = session.clone();
+                            let gui_tx_clone = gui_tx.clone();
+                            let ctx_clone = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let s = session_clone.lock().await.clone();
+                                let res = crate::chat::remove_group_members(
+                                    &s,
+                                    &group_id,
+                                    std::slice::from_ref(&member_id),
+                                )
+                                .await
+                                .and_then(|err_mems| {
+                                    if err_mems.iter().any(|id| id == &member_id) {
+                                        anyhow::bail!("Không thể xóa {member_name} khỏi nhóm");
+                                    }
+                                    Ok(format!("Đã xóa {member_name} khỏi nhóm"))
+                                })
+                                .map_err(|e| e.to_string());
+                                let _ = gui_tx_clone.send(GuiEvent::GroupMemberActionFinished {
+                                    group_id,
+                                    action: super::GroupMemberActionKind::Kick,
+                                    member_ids: vec![member_id],
+                                    result: res,
+                                });
+                                ctx_clone.request_repaint();
+                            });
+                        }
+                        WorkerCmd::BlockGroupMember {
+                            group_id,
+                            member_id,
+                            member_name,
+                        } => {
+                            let session_clone = session.clone();
+                            let gui_tx_clone = gui_tx.clone();
+                            let ctx_clone = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let s = session_clone.lock().await.clone();
+                                let res = crate::chat::add_group_blocked_members(
+                                    &s,
+                                    &group_id,
+                                    std::slice::from_ref(&member_id),
+                                )
+                                .await
+                                .map(|()| format!("Đã chặn {member_name} khỏi nhóm"))
+                                .map_err(|e| e.to_string());
+                                let _ = gui_tx_clone.send(GuiEvent::GroupMemberActionFinished {
+                                    group_id,
+                                    action: super::GroupMemberActionKind::Block,
+                                    member_ids: vec![member_id],
+                                    result: res,
+                                });
+                                ctx_clone.request_repaint();
+                            });
+                        }
+                        WorkerCmd::UnblockGroupMember {
+                            group_id,
+                            member_id,
+                            member_name,
+                        } => {
+                            let session_clone = session.clone();
+                            let gui_tx_clone = gui_tx.clone();
+                            let ctx_clone = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let s = session_clone.lock().await.clone();
+                                let res = crate::chat::remove_group_blocked_members(
+                                    &s,
+                                    &group_id,
+                                    std::slice::from_ref(&member_id),
+                                )
+                                .await
+                                .map(|()| format!("Đã bỏ chặn {member_name}"))
+                                .map_err(|e| e.to_string());
+                                let _ = gui_tx_clone.send(GuiEvent::GroupMemberActionFinished {
+                                    group_id,
+                                    action: super::GroupMemberActionKind::Unblock,
+                                    member_ids: vec![member_id],
+                                    result: res,
+                                });
+                                ctx_clone.request_repaint();
+                            });
+                        }
+                        WorkerCmd::ReviewGroupPendingMembers {
+                            group_id,
+                            member_ids,
+                            label,
+                            approve,
+                        } => {
+                            let session_clone = session.clone();
+                            let gui_tx_clone = gui_tx.clone();
+                            let ctx_clone = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let s = session_clone.lock().await.clone();
+                                let res = crate::chat::review_group_pending_members(
+                                    &s,
+                                    &group_id,
+                                    &member_ids,
+                                    approve,
+                                )
+                                .await
+                                .map(|()| {
+                                    if approve {
+                                        format!("Đã duyệt {label} vào nhóm")
+                                    } else {
+                                        format!("Đã từ chối yêu cầu của {label}")
+                                    }
+                                })
+                                .map_err(|e| e.to_string());
+                                let _ = gui_tx_clone.send(GuiEvent::GroupMemberActionFinished {
+                                    group_id,
+                                    action: if approve {
+                                        super::GroupMemberActionKind::ApprovePending
+                                    } else {
+                                        super::GroupMemberActionKind::RejectPending
+                                    },
+                                    member_ids,
+                                    result: res,
+                                });
+                                ctx_clone.request_repaint();
+                            });
+                        }
+                        WorkerCmd::SetGroupDeputy {
+                            group_id,
+                            member_id,
+                            member_name,
+                            add,
+                        } => {
+                            let session_clone = session.clone();
+                            let gui_tx_clone = gui_tx.clone();
+                            let ctx_clone = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let s = session_clone.lock().await.clone();
+                                let res = crate::chat::set_group_deputy(
+                                    &s,
+                                    &group_id,
+                                    std::slice::from_ref(&member_id),
+                                    add,
+                                )
+                                .await
+                                .map(|()| {
+                                    if add {
+                                        format!("Đã bổ nhiệm {member_name} làm Phó nhóm")
+                                    } else {
+                                        format!("Đã gỡ quyền Phó nhóm của {member_name}")
+                                    }
+                                })
+                                .map_err(|e| e.to_string());
+                                let _ = gui_tx_clone.send(GuiEvent::GroupMemberActionFinished {
+                                    group_id,
+                                    action: if add {
+                                        super::GroupMemberActionKind::AddDeputy
+                                    } else {
+                                        super::GroupMemberActionKind::RemoveDeputy
+                                    },
+                                    member_ids: vec![member_id],
+                                    result: res,
                                 });
                                 ctx_clone.request_repaint();
                             });
