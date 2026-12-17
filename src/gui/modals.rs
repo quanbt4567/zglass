@@ -2837,14 +2837,63 @@ impl ZaloGuiApp {
         }
     }
 
+    /// Stop the Settings live microphone monitor and clear any cached probe error.
+    pub(crate) fn stop_mic_monitor(&mut self) {
+        self.mic_monitor = None;
+        self.mic_monitor_error = None;
+        self.mic_monitor_failed_device = None;
+    }
+
+    /// Keep the live Settings microphone monitor synchronized with the chosen device while no call/recorder owns the mic.
+    fn sync_settings_mic_monitor(&mut self, ctx: &egui::Context) {
+        if self.voice_recorder.is_some() || self.active_call.is_some() {
+            self.mic_monitor = None;
+            ctx.request_repaint_after(Duration::from_millis(50));
+            return;
+        }
+        let wanted = self.settings.selected_mic_device.trim().to_string();
+        if let Some(err) = self.mic_monitor.as_ref().and_then(|m| m.take_error()) {
+            self.mic_monitor = None;
+            self.mic_monitor_error = Some(err);
+            self.mic_monitor_failed_device = Some(wanted.clone());
+        }
+        if self
+            .mic_monitor
+            .as_ref()
+            .is_some_and(|m| m.requested_device() != wanted)
+        {
+            self.stop_mic_monitor();
+        }
+        if self.mic_monitor.is_none()
+            && self.mic_monitor_failed_device.as_deref() != Some(wanted.as_str())
+        {
+            match crate::audio::MicLevelMonitor::start(&wanted) {
+                Ok(mon) => {
+                    self.mic_monitor = Some(mon);
+                    self.mic_monitor_error = None;
+                    self.mic_monitor_failed_device = None;
+                }
+                Err(e) => {
+                    self.mic_monitor_error = Some(e.to_string());
+                    self.mic_monitor_failed_device = Some(wanted);
+                }
+            }
+        }
+        if self.mic_monitor.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
     pub(super) fn render_settings_modal(&mut self, ctx: &egui::Context, pal: &ThemePalette) {
         if !self.settings_modal_open {
             self.app_lock_ui.reset_settings_drafts();
+            self.stop_mic_monitor();
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.settings_modal_open = false;
             self.app_lock_ui.reset_settings_drafts();
+            self.stop_mic_monitor();
             self.settings.save();
             return;
         }
@@ -3501,12 +3550,14 @@ impl ZaloGuiApp {
                                                                                         if ui.selectable_label(self.settings.selected_mic_device.is_empty(), "Mặc định hệ thống").clicked() {
                                                                                             self.settings.selected_mic_device.clear();
                                                                                             crate::media::set_selected_mic_device("");
+                                                                                            self.stop_mic_monitor();
                                                                                             self.settings.save();
                                                                                         }
                                                                                         for m in &mics {
                                                                                             if ui.selectable_label(self.settings.selected_mic_device == *m, m).clicked() {
                                                                                                 self.settings.selected_mic_device = m.clone();
                                                                                                 crate::media::set_selected_mic_device(m);
+                                                                                                self.stop_mic_monitor();
                                                                                                 self.settings.save();
                                                                                             }
                                                                                         }
@@ -3562,16 +3613,17 @@ impl ZaloGuiApp {
                                                                     card_w,
                                                                     "Âm lượng thu âm",
                                                                     &mut gain_f,
-                                                                    (0.0, 200.0, 5.0),
+                                                                    (0.0, 400.0, 5.0),
                                                                     &gain_lbl,
                                                                     pal,
                                                                 ) {
-                                                                    let val = gain_f.round().clamp(0.0, 200.0) as u32;
+                                                                    let val = gain_f.round().clamp(0.0, 400.0) as u32;
                                                                     self.settings.mic_gain_percent = val;
                                                                     crate::media::set_mic_gain_percent(val);
                                                                     self.settings.save();
                                                                 }
                                                                 settings_row_divider(ui, card_w, pal);
+                                                                self.sync_settings_mic_monitor(ctx);
                                                                 ui.allocate_ui(Vec2::new(card_w, 22.0), |ui| {
                                                                     ui.set_width(card_w);
                                                                     ui.horizontal(|ui| {
@@ -3583,14 +3635,15 @@ impl ZaloGuiApp {
                                                                         ui.with_layout(
                                                                             Layout::right_to_left(Align::Center),
                                                                             |ui| {
-                                                                                let lvl = (crate::media::mic_level_permille() as f32 / 1000.0).clamp(0.0, 1.0);
+                                                                                let peak = (crate::media::mic_level_permille() as f32 / 1000.0).clamp(0.0, 1.0);
+                                                                                let lvl = crate::audio::peak_to_meter_level(peak);
                                                                                 let (m_rect, _) = ui.allocate_exact_size(Vec2::new(220.0, 8.0), Sense::hover());
                                                                                 ui.painter().rect_filled(m_rect, Rounding::same(4.0), pal.bg_input_track);
                                                                                 if lvl > 0.005 {
                                                                                     let fill_w = (m_rect.width() * lvl).max(4.0);
-                                                                                    let fill_col = if lvl > 0.85 {
+                                                                                    let fill_col = if lvl > 0.88 {
                                                                                         pal.danger
-                                                                                    } else if lvl > 0.6 {
+                                                                                    } else if lvl > 0.7 {
                                                                                         pal.warning
                                                                                     } else {
                                                                                         pal.accent_online
@@ -3605,6 +3658,30 @@ impl ZaloGuiApp {
                                                                         );
                                                                     });
                                                                 });
+                                                                if let Some(err) = self.mic_monitor_error.as_deref() {
+                                                                    ui.add_space(4.0);
+                                                                    ui.label(
+                                                                        RichText::new(err)
+                                                                            .color(pal.danger_text)
+                                                                            .size(11.5),
+                                                                    );
+                                                                } else if let Some(mon) = self.mic_monitor.as_ref() {
+                                                                    let sel_trim = self.settings.selected_mic_device.trim();
+                                                                    let act_name = mon.active_device_name();
+                                                                    if !sel_trim.is_empty()
+                                                                        && !act_name.is_empty()
+                                                                        && !act_name.eq_ignore_ascii_case(sel_trim)
+                                                                    {
+                                                                        ui.add_space(4.0);
+                                                                        ui.label(
+                                                                            RichText::new(format!(
+                                                                                "Không tìm thấy micro đã chọn — đang tạm dùng: {act_name}"
+                                                                            ))
+                                                                            .color(pal.warning)
+                                                                            .size(11.5),
+                                                                        );
+                                                                    }
+                                                                }
                                                                 settings_row_divider(ui, card_w, pal);
                                                                 ui.allocate_ui(Vec2::new(card_w, 30.0), |ui| {
                                                                     ui.set_width(card_w);
@@ -3628,6 +3705,7 @@ impl ZaloGuiApp {
                                                                                 };
                                                                                 if settings_btn_secondary(ui, scan_label, pal).clicked() {
                                                                                     let _ = crate::media::list_media_devices_nonblocking(true);
+                                                                                    self.stop_mic_monitor();
                                                                                     ctx.request_repaint_after(Duration::from_millis(120));
                                                                                 }
                                                                             },
@@ -4023,14 +4101,25 @@ impl ZaloGuiApp {
                                                             settings_card_frame(pal).show(ui, |ui| {
                                                                 ui.set_min_width(card_w);
                                                                 ui.set_max_width(card_w);
-                                                                settings_toggle_row(
+                                                                if settings_toggle_row(
                                                                     ui,
                                                                     card_w,
                                                                     "Hiện trạng thái \"Đã xem\"",
                                                                     None,
                                                                     &mut self.settings.show_seen_status,
                                                                     pal,
-                                                                );
+                                                                )
+                                                                .changed()
+                                                                {
+                                                                    self.settings.block_seen =
+                                                                        !self.settings.show_seen_status;
+                                                                    crate::session::set_privacy_blocker(
+                                                                        self.settings.block_typing,
+                                                                        self.settings.block_delivered,
+                                                                        self.settings.block_seen,
+                                                                    );
+                                                                    self.settings.save();
+                                                                }
                                                                 settings_row_divider(ui, card_w, pal);
                                                                 ui.allocate_ui(Vec2::new(card_w, 30.0), |ui| {
                                                                     ui.set_width(card_w);
@@ -6965,6 +7054,13 @@ impl ZaloGuiApp {
         if !self.settings_modal_open || self.settings_tab != SettingsTab::Privacy {
             self.app_lock_ui.reset_settings_drafts();
         }
+        if !self.settings_modal_open
+            || self.settings_tab != SettingsTab::General
+            || self.voice_recorder.is_some()
+            || self.active_call.is_some()
+        {
+            self.stop_mic_monitor();
+        }
     }
 
     pub(super) fn render_hidden_pin_modal(&mut self, ctx: &egui::Context, pal: &ThemePalette) {
@@ -9762,8 +9858,9 @@ impl ZaloGuiApp {
                                             pal.text_secondary
                                         },
                                     );
-                                    let lvl = (crate::media::mic_level_permille() as f32 / 1000.0)
+                                    let peak = (crate::media::mic_level_permille() as f32 / 1000.0)
                                         .clamp(0.0, 1.0);
+                                    let lvl = crate::audio::peak_to_meter_level(peak);
                                     let (bar_r, _) = ui.allocate_exact_size(
                                         Vec2::new(62.0, 5.0),
                                         Sense::hover(),
@@ -9775,9 +9872,9 @@ impl ZaloGuiApp {
                                     );
                                     if !call.mic_muted && lvl > 0.005 {
                                         let fw = (bar_r.width() * lvl).max(3.0);
-                                        let fcol = if lvl > 0.85 {
+                                        let fcol = if lvl > 0.88 {
                                             pal.danger
-                                        } else if lvl > 0.6 {
+                                        } else if lvl > 0.7 {
                                             pal.warning
                                         } else {
                                             pal.accent_online
@@ -9795,9 +9892,9 @@ impl ZaloGuiApp {
                                     if ui
                                         .add_sized(
                                             [86.0, 16.0],
-                                            egui::Slider::new(&mut g, 0..=200).show_value(false),
+                                            egui::Slider::new(&mut g, 0..=400).show_value(false),
                                         )
-                                        .on_hover_text("Độ nhạy Micro (0% – 200%)")
+                                        .on_hover_text("Độ nhạy Micro (0% – 400%)")
                                         .changed()
                                     {
                                         self.settings.mic_gain_percent = g;
@@ -12465,6 +12562,15 @@ impl ZaloGuiApp {
                     self.input_message.push(' ');
                 }
                 self.input_message.push_str(&tag);
+            }
+            if !sheet.uid.is_empty()
+                && !self
+                    .composer_mentions
+                    .iter()
+                    .any(|(u, n)| u == &sheet.uid && n == &sheet.name)
+            {
+                self.composer_mentions
+                    .push((sheet.uid.clone(), sheet.name.clone()));
             }
             self.composer_focus_pending = true;
             close_sheet = true;

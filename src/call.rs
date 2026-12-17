@@ -1072,6 +1072,7 @@ pub struct PolledControlEvents {
     pub mute: Vec<crate::chat::MuteControlEvent>,
     pub typing: Vec<crate::chat::TypingEvent>,
     pub seen: Vec<crate::chat::SeenEvent>,
+    pub clear_unreads: Vec<crate::unread::ClearUnreadEvent>,
     pub sync: Vec<crate::chat::SyncControlEventV2>,
     pub archived_chat: Vec<crate::chat::ArchivedChatControlEvent>,
     pub archived_chat_status: Vec<crate::chat::ArchivedChatStatusEvent>,
@@ -1098,6 +1099,7 @@ pub fn decode_polled_control_events(
 ) -> PolledControlEvents {
     let mute = crate::chat::extract_mute_controls(data_node, now_sec);
     let (typing, seen) = crate::chat::extract_typing_and_seen_controls(data_node);
+    let clear_unreads = crate::unread::extract_clear_unreads_with_default(data_node, false);
     let archived_chat = crate::chat::extract_archived_chat_controls(data_node);
     let archived_chat_status = crate::chat::extract_archived_chat_status_controls(data_node);
     if is_initial_cursor {
@@ -1130,6 +1132,7 @@ pub fn decode_polled_control_events(
             mute: Vec::new(),
             typing,
             seen,
+            clear_unreads,
             sync: Vec::new(),
             archived_chat,
             archived_chat_status: Vec::new(),
@@ -1144,6 +1147,7 @@ pub fn decode_polled_control_events(
         mute,
         typing,
         seen,
+        clear_unreads,
         sync,
         archived_chat,
         archived_chat_status,

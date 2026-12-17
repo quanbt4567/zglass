@@ -33,12 +33,12 @@ static MIC_LEVEL_PERMILLE: std::sync::atomic::AtomicU32 = std::sync::atomic::Ato
 static REMOTE_AUDIO_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Set real-time microphone input gain (`0..=200` percent, `100` = unity gain).
+/// Set real-time microphone input gain (`0..=400` percent, `100` = unity gain).
 pub fn set_mic_gain_percent(pct: u32) {
-    MIC_GAIN_PERCENT.store(pct.min(200), Ordering::Relaxed);
+    MIC_GAIN_PERCENT.store(pct.min(crate::audio::MAX_MIC_GAIN_PERCENT), Ordering::Relaxed);
 }
 
-/// Get current microphone input gain (`0..=200` percent).
+/// Get current microphone input gain (`0..=400` percent).
 pub fn mic_gain_percent() -> u32 {
     MIC_GAIN_PERCENT.load(Ordering::Relaxed)
 }
@@ -2594,19 +2594,8 @@ fn run_media_loop(
     let mut primary_video_ingress = ctdozlite_native_video_ingress::ingress::VideoIngress::new();
     let host = cpal::default_host();
     let preferred_mic = selected_mic_device();
-    let input_dev = host
-        .input_devices()
-        .ok()
-        .and_then(|mut ds| {
-            if preferred_mic.is_empty() {
-                None
-            } else {
-                ds.find(|d| d.name().map(|n| n.trim() == preferred_mic).unwrap_or(false))
-            }
-        })
-        .or_else(|| host.default_input_device());
-    let input_dev = match input_dev {
-        Some(d) => d,
+    let (input_dev, input_dev_name) = match crate::audio::select_input_device(&host, &preferred_mic) {
+        Some(found) => found,
         None => {
             eprintln!("media: no input device");
             return;
@@ -2620,10 +2609,10 @@ fn run_media_loop(
         }
     };
 
-    let in_cfg = match input_dev.default_input_config() {
+    let in_cfg = match crate::audio::resolve_input_config(&input_dev) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("media: input config err {e}");
+            eprintln!("media: input config err ({input_dev_name}) {e}");
             return;
         }
     };
@@ -2646,15 +2635,20 @@ fn run_media_loop(
         BoundedAudioBuffer::new(PLAYBACK_MAX_SAMPLES, PLAYBACK_TARGET_SAMPLES),
     ));
     let ib = input_buf.clone();
-    let mut cap_resampler = CaptureResampler::new(in_rate, SAMPLE_RATE, in_channels);
+    let mut cap_resampler = CaptureResampler::new(in_rate, SAMPLE_RATE, 1);
     let mut cap_scratch: Vec<f32> = Vec::with_capacity(FRAME_SAMPLES * 4);
 
-    // Input stream: downmix stereo -> mono and downsample `in_rate` -> 16000 Hz
-    let input_stream = match input_dev.build_input_stream(
-        &in_cfg.into(),
-        move |data: &[f32], _| {
+    let input_stream = match crate::audio::build_f32_input_stream(
+        &input_dev,
+        in_cfg,
+        move |data: &[f32]| {
             cap_scratch.clear();
-            cap_resampler.process(data, &mut cap_scratch);
+            if in_channels == 1 {
+                cap_resampler.process(data, &mut cap_scratch);
+            } else {
+                let mono = crate::audio::downmix_mic_interleaved(data, in_channels, 100);
+                cap_resampler.process(&mono, &mut cap_scratch);
+            }
             if !cap_scratch.is_empty() {
                 if let Ok(mut b) = ib.lock() {
                     b.push_samples(&cap_scratch);
@@ -2662,11 +2656,10 @@ fn run_media_loop(
             }
         },
         |e| eprintln!("input stream err {e}"),
-        None,
     ) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("media: build input err {e}");
+            eprintln!("media: build input err ({input_dev_name}) {e}");
             return;
         }
     };
@@ -2817,13 +2810,13 @@ fn run_media_loop(
         }
         if frame.len() == FRAME_SAMPLES {
             last_rtp_tx = std::time::Instant::now();
-            let gain = (MIC_GAIN_PERCENT.load(Ordering::Relaxed) as f32 / 100.0).clamp(0.0, 2.0);
+            let gain_pct = MIC_GAIN_PERCENT.load(Ordering::Relaxed);
             let mut peak = 0.0_f32;
-            if mic_muted.load(Ordering::Relaxed) || gain <= 0.001 {
+            if mic_muted.load(Ordering::Relaxed) || gain_pct == 0 {
                 frame.fill(0.0);
             } else {
                 for s in &mut frame {
-                    *s = (*s * gain).clamp(-1.0, 1.0);
+                    *s = crate::audio::apply_mic_gain(*s, gain_pct);
                     peak = peak.max(s.abs());
                 }
             }

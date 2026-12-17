@@ -684,11 +684,24 @@ pub enum WorkerCmd {
         text: String,
         is_group: bool,
     },
+    SendMessageWithMentions {
+        to_id: String,
+        text: String,
+        is_group: bool,
+        mentions: Vec<crate::chat::OutgoingMention>,
+    },
     SendQuote {
         to_id: String,
         text: String,
         quoted: ChatMessage,
         is_group: bool,
+    },
+    SendQuoteWithMentions {
+        to_id: String,
+        text: String,
+        quoted: ChatMessage,
+        is_group: bool,
+        mentions: Vec<crate::chat::OutgoingMention>,
     },
     Forward {
         target_id: String,
@@ -2898,6 +2911,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 {
                                     ws_sek = cur_sek;
                                     ws_uin = cur_uin;
+                                    crate::chat::mark_file_done_listener_active();
                                     ws_rx = Some(crate::socket::spawn(s_snap.clone()));
                                 }
                                 if let Some(rx) = ws_rx.as_mut() {
@@ -2948,10 +2962,12 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                             }
                                             let (typing_evs, mut seen_evs) =
                                                 crate::chat::extract_typing_and_seen_controls(data_node);
-                                            let status_seen_evs = crate::chat::extract_status_seen_events(
-                                                data_node,
-                                                ev.cmd == crate::socket::CMD_PUSH_STATUS_GROUP,
-                                            );
+                                            let (status_seen_evs, self_status_clears) =
+                                                crate::chat::extract_status_seen_and_self_clear_unreads(
+                                                    data_node,
+                                                    ev.cmd == crate::socket::CMD_PUSH_STATUS_GROUP,
+                                                    Some(ws_uin.as_str()),
+                                                );
                                             if !status_seen_evs.is_empty() {
                                                 seen_evs.extend(status_seen_evs);
                                             }
@@ -2963,10 +2979,13 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                 let _ = gui_tx_ws.send(GuiEvent::SeenEventsReceived(seen_evs));
                                                 ctx_ws.request_repaint();
                                             }
-                                            let clear_unreads = crate::unread::extract_clear_unreads_with_default(
+                                            let mut clear_unreads = crate::unread::extract_clear_unreads_with_default(
                                                 data_node,
                                                 ev.cmd == crate::socket::CMD_CLEAR_UNREADS_GROUP,
                                             );
+                                            if !self_status_clears.is_empty() {
+                                                clear_unreads.extend(self_status_clears);
+                                            }
                                             if !clear_unreads.is_empty()
                                                 && session_matches_activation(&s_snap, &ws_uin, ws_gen)
                                             {
@@ -3219,6 +3238,31 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                     if !batch.seen.is_empty() && session_matches_active(&s_snap) {
                                         let _ = gui_tx_ctrl
                                             .send(GuiEvent::SeenEventsReceived(batch.seen));
+                                        ctx_ctrl.request_repaint();
+                                    }
+                                    if !batch.clear_unreads.is_empty()
+                                        && session_matches_activation(&s_snap, &cur_uin, poll_gen)
+                                    {
+                                        let db_uin = cur_uin.clone();
+                                        let db_points = batch.clear_unreads.clone();
+                                        tokio::task::spawn_blocking(move || {
+                                            let db = crate::store::db_path_for_account(&db_uin);
+                                            if let Ok(mut store) =
+                                                crate::store::MessageStore::open(&db)
+                                            {
+                                                for pt in &db_points {
+                                                    let _ = store.set_thread_read(
+                                                        &pt.thread_id,
+                                                        &pt.last_msg_id,
+                                                    );
+                                                }
+                                            }
+                                        });
+                                        let _ = gui_tx_ctrl.send(GuiEvent::ReadPointsSynced {
+                                            account: cur_uin.clone(),
+                                            epoch: poll_gen,
+                                            points: batch.clear_unreads,
+                                        });
                                         ctx_ctrl.request_repaint();
                                     }
                                     if !batch.archived_chat.is_empty()
@@ -6054,6 +6098,21 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                             text,
                             is_group,
                         } => {
+                            if let Some(tx) = WORKER_TX.get() {
+                                let _ = tx.send(WorkerCmd::SendMessageWithMentions {
+                                    to_id,
+                                    text,
+                                    is_group,
+                                    mentions: Vec::new(),
+                                });
+                            }
+                        }
+                        WorkerCmd::SendMessageWithMentions {
+                            to_id,
+                            text,
+                            is_group,
+                            mentions,
+                        } => {
                             let session_clone = session.clone();
                             let gui_tx_clone = gui_tx.clone();
                             let ctx_clone = egui_ctx.clone();
@@ -6072,8 +6131,8 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                         });
                                     let _ =
                                         gui_tx_clone.send(GuiEvent::LinkPreviewReady(meta.clone()));
-                                    match crate::chat::send_link_message_with_client_id(
-                                        &s, &to_id, &text, &meta, is_group, client_id)
+                                    match crate::chat::send_link_message_with_mentions_and_client_id(
+                                        &s, &to_id, &text, &meta, is_group, &mentions, client_id)
                                     .await
                                     {
                                         Ok(resp) => {
@@ -6084,9 +6143,16 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                             } else {
                                                 msg_id
                                             };
+                                            let mut wire_ref = crate::message_model::WireMessageRef::default();
+                                            if !mentions.is_empty() {
+                                                if let Ok(mval) = serde_json::to_value(&mentions) {
+                                                    wire_ref.fields.insert("mentions".into(), mval);
+                                                }
+                                            }
                                             let msg = ChatMessage {
                                                 id: final_id,
                                                 client_message_id: client_id.to_string(),
+                                                wire_ref,
                                                 sender: "Tôi".into(),
                                                 text,
                                                 time: now,
@@ -6138,19 +6204,31 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 }
 
                                 let res = if is_group {
-                                    crate::chat::send_group_message_with_client_id(&s, &to_id, &text, client_id).await
+                                    crate::chat::send_group_message_with_mentions_and_client_id(
+                                        &s, &to_id, &text, &mentions, client_id,
+                                    )
+                                    .await
                                 } else {
                                     crate::chat::send_message_with_client_id(&s, &to_id, &text, client_id).await
                                 };
                                 match res {
                                     Ok(resp) => {
                                         let msg_id = extract_msg_id(&resp);
+                                        let cli_str = client_id.to_string();
                                         let _ = gui_tx_clone.send(GuiEvent::MessageSent {
-                                            client_message_id: client_id.to_string(),
-                                            thread_id: to_id,
+                                            client_message_id: cli_str.clone(),
+                                            thread_id: to_id.clone(),
                                             text,
-                                            msg_id,
+                                            msg_id: msg_id.clone(),
                                         });
+                                        if !mentions.is_empty() {
+                                            let _ = gui_tx_clone.send(GuiEvent::ApplyMessageMentions {
+                                                thread_id: to_id,
+                                                client_message_id: cli_str,
+                                                msg_id,
+                                                mentions,
+                                            });
+                                        }
                                         ctx_clone.request_repaint();
                                     }
                                     Err(e) => {
@@ -6201,24 +6279,51 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                             quoted,
                             is_group,
                         } => {
+                            if let Some(tx) = WORKER_TX.get() {
+                                let _ = tx.send(WorkerCmd::SendQuoteWithMentions {
+                                    to_id,
+                                    text,
+                                    quoted,
+                                    is_group,
+                                    mentions: Vec::new(),
+                                });
+                            }
+                        }
+                        WorkerCmd::SendQuoteWithMentions {
+                            to_id,
+                            text,
+                            quoted,
+                            is_group,
+                            mentions,
+                        } => {
                             let session_clone = session.clone();
                             let gui_tx_clone = gui_tx.clone();
                             let ctx_clone = egui_ctx.clone();
                             tokio::spawn(async move {
                                 let s = session_clone.lock().await.clone();
                                 let client_id = crate::chat::next_client_message_id();
-                                match crate::chat::send_quote_message_with_client_id(
-                                    &s, &to_id, &text, &quoted, is_group, client_id)
+                                match crate::chat::send_quote_message_with_mentions_and_client_id(
+                                    &s, &to_id, &text, &quoted, is_group, &mentions, client_id)
                                 .await
                                 {
                                     Ok(resp) => {
+                                        let msg_id = extract_msg_id(&resp);
+                                        let cli_str = client_id.to_string();
                                         let _ = gui_tx_clone.send(GuiEvent::QuoteSent {
-                                            client_message_id: client_id.to_string(),
-                                            thread_id: to_id,
+                                            client_message_id: cli_str.clone(),
+                                            thread_id: to_id.clone(),
                                             text,
-                                            msg_id: extract_msg_id(&resp),
+                                            msg_id: msg_id.clone(),
                                             quoted,
                                         });
+                                        if !mentions.is_empty() {
+                                            let _ = gui_tx_clone.send(GuiEvent::ApplyMessageMentions {
+                                                thread_id: to_id,
+                                                client_message_id: cli_str,
+                                                msg_id,
+                                                mentions,
+                                            });
+                                        }
                                     }
                                     Err(e) => {
                                         let err_s = e.to_string();
@@ -7710,16 +7815,11 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                 let path_c = path.clone();
                                 let msg_id_c = msg_id.clone();
                                 let play_res = tokio::task::spawn_blocking(move || {
-                                    match crate::audio::VoicePlaybackHandle::start_file(
+                                    crate::audio::VoicePlaybackHandle::start_file(
                                         msg_id_c,
                                         &path_c,
-                                    ) {
-                                        Ok(handle) => Ok(handle),
-                                        Err(_) => {
-                                            crate::audio::open_file_in_os_default(&path_c);
-                                            Err(())
-                                        }
-                                    }
+                                    )
+                                    .map_err(|e| e.to_string())
                                 })
                                 .await;
                                 match play_res {
@@ -7728,11 +7828,11 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                             handle,
                                         });
                                     }
-                                    Ok(Err(())) => {
-                                        let _ = gui_tx_clone.send(GuiEvent::VoicePlaybackFallback {
+                                    Ok(Err(err_s)) => {
+                                        crate::logger::log_error("gui::play_voice", &err_s);
+                                        let _ = gui_tx_clone.send(GuiEvent::VoicePlaybackFailed {
                                             msg_id,
-                                            notice: "Đang phát bằng trình phát mặc định của hệ thống"
-                                                .into(),
+                                            error: format!("Không phát được tin nhắn thoại trong app: {err_s}"),
                                         });
                                     }
                                     Err(_) => {
@@ -9148,9 +9248,23 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                         }
                         WorkerCmd::SendSeen { target } => {
                             let session_clone = session.clone();
+                            let gui_tx_clone = gui_tx.clone();
                             tokio::spawn(async move {
                                 let s = session_clone.lock().await.clone();
-                                let _ = crate::chat::send_seen_v2_target(&s, &target).await;
+                                if let Err(err) = crate::chat::send_seen_v2_target(&s, &target).await
+                                {
+                                    crate::logger::log_error(
+                                        "gui::send_seen",
+                                        &format!(
+                                            "seenv2 failed for thread {} gmi {}: {err}",
+                                            target.thread_id, target.gmi
+                                        ),
+                                    );
+                                    let _ = gui_tx_clone.send(GuiEvent::SeenReceiptFailed {
+                                        thread_id: target.thread_id,
+                                        gmi: target.gmi,
+                                    });
+                                }
                             });
                         }
                     }
@@ -9164,7 +9278,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
     }
 }
 
-const GITHUB_REPO: &str = "ctdoteam1110/ctdozlite";
+const GITHUB_REPO: &str = "quanbt4567/zglass";
 
 pub(crate) async fn fetch_github_latest_release(
     include_beta: bool,

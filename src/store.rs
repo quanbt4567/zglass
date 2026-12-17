@@ -3847,6 +3847,8 @@ impl MessageStore {
                 let mut is_pinned = false;
                 let mut is_starred = false;
                 let mut is_edited = false;
+                let mut delivery_read = false;
+                let mut stored_mentions: Option<serde_json::Value> = None;
                 let mut link_url = None;
                 let mut link_title = None;
                 let mut link_desc = None;
@@ -3980,6 +3982,11 @@ impl MessageStore {
                             .get("is_edited")
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false);
+                        delivery_read = val
+                            .get("delivery_read")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        stored_mentions = val.get("mentions").cloned();
                         link_url = val
                             .get("link_url")
                             .and_then(|v| v.as_str())
@@ -4164,7 +4171,15 @@ impl MessageStore {
                     is_outgoing: sm.is_outgoing,
                     ts: sm.ts,
                     delivery: if sm.is_outgoing {
-                        crate::message_model::DeliveryState::ServerAccepted
+                        if delivery_read
+                            || snapshot.as_ref().is_some_and(|s| {
+                                s.delivery == crate::message_model::DeliveryState::Read
+                            })
+                        {
+                            crate::message_model::DeliveryState::Read
+                        } else {
+                            crate::message_model::DeliveryState::ServerAccepted
+                        }
                     } else {
                         crate::message_model::DeliveryState::Unknown
                     },
@@ -4204,6 +4219,12 @@ impl MessageStore {
                 if let Some(wire) = backup_wire {
                     cm.wire_ref = crate::message_model::WireMessageRef::from_raw(&wire);
                     cm.backup_local_id = Some(cm.id.clone());
+                }
+                if let Some(mentions_val) = stored_mentions {
+                    cm.wire_ref
+                        .fields
+                        .entry("mentions".into())
+                        .or_insert(mentions_val);
                 }
                 let outgoing_recalled = cm.is_outgoing
                     && (matches!(sm.msg_type.as_str(), "chat.undo" | "undo")
@@ -4267,10 +4288,17 @@ impl MessageStore {
                     {
                         existing.kind = cm.kind;
                     }
+                    if cm.delivery == crate::message_model::DeliveryState::Read {
+                        existing.delivery = crate::message_model::DeliveryState::Read;
+                    }
                     let exact_storage_id = !cm.id.is_empty() && existing.storage_message_id() == cm.id;
                     if exact_storage_id {
                         if existing.wire_ref == Default::default() {
                             existing.wire_ref = cm.wire_ref.clone();
+                        } else if !existing.wire_ref.fields.contains_key("mentions") {
+                            if let Some(mval) = cm.wire_ref.fields.get("mentions") {
+                                existing.wire_ref.fields.insert("mentions".into(), mval.clone());
+                            }
                         }
                         if existing.backup_local_id.is_none() {
                             existing.backup_local_id = cm.backup_local_id.clone();
@@ -4462,6 +4490,18 @@ impl From<&ChatMessage> for StoredMessage {
         }
         if m.edited {
             meta.insert("is_edited".into(), serde_json::json!(true));
+        }
+        if m.is_outgoing && m.delivery == crate::message_model::DeliveryState::Read {
+            meta.insert("delivery_read".into(), serde_json::json!(true));
+        }
+        if let Some(mentions_val) = m.wire_ref.fields.get("mentions") {
+            let has_entries = mentions_val.as_array().is_some_and(|a| !a.is_empty())
+                || mentions_val
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty() && s.trim() != "[]");
+            if has_entries {
+                meta.insert("mentions".into(), mentions_val.clone());
+            }
         }
         if let Some(lurl) = &m.link_url {
             meta.insert("link_url".into(), serde_json::json!(lurl));

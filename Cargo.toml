@@ -1,11 +1,10 @@
 [package]
 name = "ctdozlite"
-version = "0.1.9-beta.2"
+version = "0.2.0"
 edition = "2021"
 authors = ["TIPC1110 <tienichpc1110@gmail.com>", "Đỗ Thành (thanhdo1110) <https://github.com/thanhdo1110>"]
-description = "Lightweight, high-performance native Zalo PC client written in Rust (zero Node.js, zero Electron)"
-homepage = "https://ctdozlite.ctdo.net/"
-repository = "https://github.com/ctdoteam1110/ctdozlite"
+description = "ZGlass — Lightweight, high-performance native Zalo PC client written in Rust (based on ctdozlite)"
+repository = "https://github.com/quanbt4567/zglass"
 license = "MIT OR Apache-2.0"
 default-run = "ctdozlite"
 
@@ -43,6 +42,7 @@ rusqlite = { version = "0.32", features = ["bundled", "blob"] }
 cpal = "0.15"
 opus = "0.3"
 rusty_mp3 = "1"
+symphonia = { version = "0.5", default-features = false, features = ["aac", "adpcm", "alac", "flac", "isomp4", "mkv", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 rsa = "0.9.10"
 lzma-rs = "0.3.0"

@@ -196,14 +196,340 @@ struct RecIngest {
 
 const REC_LEVEL_HISTORY_LEN: usize = 32;
 
-/// Downmix interleaved `data` (mỗi frame `channels` mẫu) về mono, resample về
-/// 16 kHz, append vào `pcm`, cập nhật meter. `sample` convert 1 mẫu về f32.
-fn ingest_interleaved<S: Copy>(
-    st: &RecIngest,
-    data: &[S],
-    channels: usize,
-    sample: fn(S) -> f32,
-) {
+/// Maximum software microphone gain percentage (`400%` = `+12 dB` with soft limiting).
+pub const MAX_MIC_GAIN_PERCENT: u32 = 400;
+
+/// Soft-knee limiter: linear below `0.85`, smoothly compressed toward `±1.0` above `0.85`.
+pub fn soft_limit_sample(x: f32) -> f32 {
+    let a = x.abs();
+    const KNEE: f32 = 0.85;
+    if a <= KNEE {
+        x
+    } else {
+        let head = 1.0 - KNEE;
+        x.signum() * (KNEE + head * ((a - KNEE) / head).tanh())
+    }
+}
+
+/// Scale a linear audio sample (`-1.0..=1.0`) by gain percentage (`0..=400`) with soft-knee limiting.
+pub fn apply_mic_gain(sample: f32, gain_percent: u32) -> f32 {
+    let gain = gain_percent.min(MAX_MIC_GAIN_PERCENT) as f32 / 100.0;
+    if gain <= 0.001 {
+        0.0
+    } else {
+        soft_limit_sample(sample * gain)
+    }
+}
+
+/// Convert linear peak amplitude (`0.0..=1.0`) to a perceptual dB meter fill (`0.0..=1.0`, `-50..=0 dBFS`).
+pub fn peak_to_meter_level(peak: f32) -> f32 {
+    let p = peak.clamp(0.0, 1.0);
+    if p <= 0.0015 {
+        return 0.0;
+    }
+    let db = 20.0 * p.log10();
+    ((db + 50.0) / 50.0).clamp(0.0, 1.0)
+}
+
+/// Downmix interleaved microphone channels to mono without halving single-channel or cancelling phase-inverted USB mics.
+pub fn downmix_mic_interleaved(data: &[f32], channels: usize, gain_percent: u32) -> Vec<f32> {
+    let ch = channels.max(1);
+    let total_frames = data.len() / ch;
+    if total_frames == 0 {
+        return Vec::new();
+    }
+    if ch == 1 {
+        return data[..total_frames]
+            .iter()
+            .map(|&s| apply_mic_gain(s, gain_percent))
+            .collect();
+    }
+    let mut ch_energy = vec![0.0_f64; ch];
+    let mut avg_energy = 0.0_f64;
+    for f in 0..total_frames {
+        let base = f * ch;
+        let mut sum = 0.0_f64;
+        for c in 0..ch {
+            let v = data[base + c] as f64;
+            ch_energy[c] += v * v;
+            sum += v;
+        }
+        let avg = sum / ch as f64;
+        avg_energy += avg * avg;
+    }
+    let (best_c, best_energy) = ch_energy
+        .iter()
+        .enumerate()
+        .fold((0usize, 0.0_f64), |acc, (idx, &e)| {
+            if e > acc.1 { (idx, e) } else { acc }
+        });
+    let use_best_channel = best_energy > 1e-9 && avg_energy < best_energy * 0.65;
+    let mut mono = Vec::with_capacity(total_frames);
+    if use_best_channel {
+        for f in 0..total_frames {
+            mono.push(apply_mic_gain(data[f * ch + best_c], gain_percent));
+        }
+    } else {
+        for f in 0..total_frames {
+            let base = f * ch;
+            let mut sum = 0.0_f32;
+            for c in 0..ch {
+                sum += data[base + c];
+            }
+            mono.push(apply_mic_gain(sum / ch as f32, gain_percent));
+        }
+    }
+    mono
+}
+
+/// Remove DC offset and gently normalize quiet voice PCM toward comfortable speech loudness (`~ -15 dBFS` RMS).
+pub fn normalize_voice_pcm(samples: &mut [f32]) {
+    if samples.is_empty() {
+        return;
+    }
+    let mean = (samples.iter().map(|&s| s as f64).sum::<f64>() / samples.len() as f64) as f32;
+    let mut peak = 0.0_f32;
+    let mut sum_sq = 0.0_f64;
+    for s in samples.iter_mut() {
+        let centered = (*s - mean).clamp(-1.0, 1.0);
+        *s = centered;
+        peak = peak.max(centered.abs());
+        sum_sq += (centered as f64) * (centered as f64);
+    }
+    if peak < 0.002 {
+        return;
+    }
+    let rms = (sum_sq / samples.len() as f64).sqrt() as f32;
+    let target_rms = 0.18_f32;
+    if rms >= target_rms {
+        return;
+    }
+    let desired_gain = (target_rms / rms.max(0.005)).clamp(1.0, 6.0);
+    if desired_gain <= 1.05 {
+        return;
+    }
+    for s in samples.iter_mut() {
+        *s = soft_limit_sample(*s * desired_gain);
+    }
+}
+
+/// Match a preferred microphone name against available device names (exact trimmed match first, then ASCII case-insensitive).
+pub fn match_preferred_mic_index(device_names: &[String], preferred_name: &str) -> Option<usize> {
+    let pref = preferred_name.trim();
+    if pref.is_empty() {
+        return None;
+    }
+    if let Some(idx) = device_names.iter().position(|n| n.trim() == pref) {
+        return Some(idx);
+    }
+    device_names
+        .iter()
+        .position(|n| n.trim().eq_ignore_ascii_case(pref))
+}
+
+/// Resolve the selected input device, falling back to the OS default or first usable capture device.
+pub fn select_input_device(
+    host: &cpal::Host,
+    preferred_name: &str,
+) -> Option<(cpal::Device, String)> {
+    let pref = preferred_name.trim();
+    let mut all_devices: Vec<(cpal::Device, String)> = Vec::new();
+    if let Ok(devs) = host.input_devices() {
+        for dev in devs {
+            let name = dev.name().map(|n| n.trim().to_string()).unwrap_or_default();
+            all_devices.push((dev, name));
+        }
+    }
+    if !pref.is_empty() {
+        let names: Vec<String> = all_devices.iter().map(|(_, n)| n.clone()).collect();
+        if let Some(idx) = match_preferred_mic_index(&names, pref) {
+            return Some(all_devices.swap_remove(idx));
+        }
+    }
+    if let Some(dev) = host.default_input_device() {
+        let name = dev.name().map(|n| n.trim().to_string()).unwrap_or_default();
+        return Some((dev, name));
+    }
+    all_devices
+        .into_iter()
+        .find(|(_, n)| !n.is_empty() && !crate::media::is_ignored_virtual_or_ir_device(n))
+}
+
+/// Resolve a working input stream config, falling back to supported configs if the OS default fails.
+pub fn resolve_input_config(dev: &cpal::Device) -> Result<cpal::SupportedStreamConfig> {
+    match dev.default_input_config() {
+        Ok(cfg) => Ok(cfg),
+        Err(default_err) => {
+            let Ok(ranges) = dev.supported_input_configs() else {
+                return Err(anyhow::anyhow!(default_err));
+            };
+            let mut best: Option<(i32, cpal::SupportedStreamConfig)> = None;
+            for range in ranges {
+                let fmt_score = match range.sample_format() {
+                    cpal::SampleFormat::F32 => 40,
+                    cpal::SampleFormat::I16 => 35,
+                    cpal::SampleFormat::I32 => 30,
+                    cpal::SampleFormat::U16 => 20,
+                    cpal::SampleFormat::F64 => 15,
+                    cpal::SampleFormat::U32 => 10,
+                    cpal::SampleFormat::I8 | cpal::SampleFormat::U8 => 5,
+                    _ => 0,
+                };
+                if fmt_score == 0 {
+                    continue;
+                }
+                let ch_score = match range.channels() {
+                    1 => 20,
+                    2 => 18,
+                    _ => 5,
+                };
+                let target_48k = cpal::SampleRate(48_000);
+                let target_16k = cpal::SampleRate(16_000);
+                let cfg = if range.min_sample_rate() <= target_48k
+                    && target_48k <= range.max_sample_rate()
+                {
+                    range.with_sample_rate(target_48k)
+                } else if range.min_sample_rate() <= target_16k
+                    && target_16k <= range.max_sample_rate()
+                {
+                    range.with_sample_rate(target_16k)
+                } else {
+                    range.with_max_sample_rate()
+                };
+                let score = fmt_score + ch_score;
+                if best.as_ref().is_none_or(|(s, _)| score > *s) {
+                    best = Some((score, cfg));
+                }
+            }
+            best.map(|(_, cfg)| cfg)
+                .ok_or_else(|| anyhow::anyhow!(default_err))
+        }
+    }
+}
+
+/// Build a `cpal` input stream for any supported sample format, converting samples into `f32` (`-1.0..=1.0`).
+pub fn build_f32_input_stream<F, E>(
+    input_dev: &cpal::Device,
+    in_cfg: cpal::SupportedStreamConfig,
+    mut on_f32: F,
+    on_err: E,
+) -> Result<cpal::Stream>
+where
+    F: FnMut(&[f32]) + Send + 'static,
+    E: FnMut(cpal::StreamError) + Send + 'static,
+{
+    let sample_format = in_cfg.sample_format();
+    let cfg: cpal::StreamConfig = in_cfg.into();
+    let stream = match sample_format {
+        cpal::SampleFormat::F32 => input_dev.build_input_stream(
+            &cfg,
+            move |data: &[f32], _| on_f32(data),
+            on_err,
+            None,
+        ),
+        cpal::SampleFormat::I16 => {
+            let mut buf = Vec::new();
+            input_dev.build_input_stream(
+                &cfg,
+                move |data: &[i16], _| {
+                    buf.clear();
+                    buf.extend(data.iter().map(|&v| v as f32 / 32768.0));
+                    on_f32(&buf);
+                },
+                on_err,
+                None,
+            )
+        }
+        cpal::SampleFormat::U16 => {
+            let mut buf = Vec::new();
+            input_dev.build_input_stream(
+                &cfg,
+                move |data: &[u16], _| {
+                    buf.clear();
+                    buf.extend(data.iter().map(|&v| (v as f32 - 32768.0) / 32768.0));
+                    on_f32(&buf);
+                },
+                on_err,
+                None,
+            )
+        }
+        cpal::SampleFormat::I32 => {
+            let mut buf = Vec::new();
+            input_dev.build_input_stream(
+                &cfg,
+                move |data: &[i32], _| {
+                    buf.clear();
+                    buf.extend(data.iter().map(|&v| (v as f64 / 2_147_483_648.0) as f32));
+                    on_f32(&buf);
+                },
+                on_err,
+                None,
+            )
+        }
+        cpal::SampleFormat::U32 => {
+            let mut buf = Vec::new();
+            input_dev.build_input_stream(
+                &cfg,
+                move |data: &[u32], _| {
+                    buf.clear();
+                    buf.extend(
+                        data.iter()
+                            .map(|&v| ((v as f64 - 2_147_483_648.0) / 2_147_483_648.0) as f32),
+                    );
+                    on_f32(&buf);
+                },
+                on_err,
+                None,
+            )
+        }
+        cpal::SampleFormat::I8 => {
+            let mut buf = Vec::new();
+            input_dev.build_input_stream(
+                &cfg,
+                move |data: &[i8], _| {
+                    buf.clear();
+                    buf.extend(data.iter().map(|&v| v as f32 / 128.0));
+                    on_f32(&buf);
+                },
+                on_err,
+                None,
+            )
+        }
+        cpal::SampleFormat::U8 => {
+            let mut buf = Vec::new();
+            input_dev.build_input_stream(
+                &cfg,
+                move |data: &[u8], _| {
+                    buf.clear();
+                    buf.extend(data.iter().map(|&v| (v as f32 - 128.0) / 128.0));
+                    on_f32(&buf);
+                },
+                on_err,
+                None,
+            )
+        }
+        cpal::SampleFormat::F64 => {
+            let mut buf = Vec::new();
+            input_dev.build_input_stream(
+                &cfg,
+                move |data: &[f64], _| {
+                    buf.clear();
+                    buf.extend(data.iter().map(|&v| v as f32));
+                    on_f32(&buf);
+                },
+                on_err,
+                None,
+            )
+        }
+        fmt => {
+            return Err(anyhow::anyhow!("định dạng mẫu không hỗ trợ ({fmt:?})"));
+        }
+    }?;
+    Ok(stream)
+}
+
+/// Downmix interleaved `f32` audio to mono, apply Settings mic gain, resample to 16 kHz, and update peak meter.
+fn ingest_interleaved_f32(st: &RecIngest, data: &[f32], channels: usize) {
     if st.stop.load(Ordering::Relaxed) {
         return;
     }
@@ -212,15 +538,8 @@ fn ingest_interleaved<S: Copy>(
     if total_frames == 0 {
         return;
     }
-    // Downmix về mono trước để resampler chỉ làm việc trên 1 kênh.
-    let mut mono = Vec::with_capacity(total_frames);
-    for f in 0..total_frames {
-        let mut sum = 0.0f32;
-        for c in 0..ch {
-            sum += sample(data[f * ch + c]);
-        }
-        mono.push(sum / ch as f32);
-    }
+    let gain_pct = crate::media::mic_gain_percent();
+    let mono = downmix_mic_interleaved(data, ch, gain_pct);
     let mut peak = 0.0f32;
     if let (Ok(mut resamp), Ok(mut pcm)) = (st.resamp.lock(), st.pcm.lock()) {
         for v in resamp.push_frames(&mono) {
@@ -245,6 +564,113 @@ fn ingest_interleaved<S: Copy>(
     }
     if let Ok(mut g) = st.last_peak.lock() {
         *g = peak;
+    }
+}
+
+/// Lightweight live microphone monitor driving the Settings input signal meter without recording audio.
+pub struct MicLevelMonitor {
+    requested_device: String,
+    active_device_name: String,
+    stop: Arc<AtomicBool>,
+    _stream: Option<cpal::Stream>,
+    last_peak: Arc<Mutex<f32>>,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+impl Drop for MicLevelMonitor {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        drop(self._stream.take());
+        clear_recorder_meter(&self.last_peak);
+    }
+}
+
+impl MicLevelMonitor {
+    /// Open the preferred (or default) microphone and feed live peak levels into `crate::media::set_mic_level_from_peak`.
+    pub fn start(preferred_mic: &str) -> Result<Self> {
+        let host = cpal::default_host();
+        let requested_device = preferred_mic.trim().to_string();
+        let (input_dev, active_device_name) = select_input_device(&host, &requested_device)
+            .ok_or_else(|| {
+                anyhow::anyhow!("Không tìm thấy micro trên máy. Hãy cắm micro rồi thử lại.")
+            })?;
+        let in_cfg = resolve_input_config(&input_dev)
+            .map_err(|e| mic_friendly_error("Không mở được micro", &e.to_string()))?;
+        let in_channels = (in_cfg.channels() as usize).max(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let last_peak = Arc::new(Mutex::new(0.0_f32));
+        let error = Arc::new(Mutex::new(None::<String>));
+        let stop_cb = stop.clone();
+        let peak_cb = last_peak.clone();
+        let err_cb = error.clone();
+        let mut held_peak = 0.0_f32;
+        let stream = build_f32_input_stream(
+            &input_dev,
+            in_cfg,
+            move |data: &[f32]| {
+                if stop_cb.load(Ordering::Relaxed) {
+                    return;
+                }
+                let gain_pct = crate::media::mic_gain_percent();
+                let mono = downmix_mic_interleaved(data, in_channels, gain_pct);
+                let mut chunk_peak = 0.0_f32;
+                for &s in &mono {
+                    let a = s.abs();
+                    if a > chunk_peak {
+                        chunk_peak = a;
+                    }
+                }
+                held_peak = if chunk_peak >= held_peak {
+                    chunk_peak
+                } else {
+                    (held_peak * 0.88).max(chunk_peak)
+                };
+                if held_peak < 0.001 {
+                    held_peak = 0.0;
+                }
+                crate::media::set_mic_level_from_peak(held_peak);
+                if let Ok(mut g) = peak_cb.lock() {
+                    *g = held_peak;
+                }
+            },
+            move |e: cpal::StreamError| {
+                if let Ok(mut g) = err_cb.lock() {
+                    if g.is_none() {
+                        *g = Some(
+                            mic_friendly_error("Lỗi micro khi kiểm tra tín hiệu", &e.to_string())
+                                .to_string(),
+                        );
+                    }
+                }
+            },
+        )
+        .map_err(|e| mic_friendly_error("Không mở được micro để kiểm tra", &e.to_string()))?;
+        stream
+            .play()
+            .map_err(|e| mic_friendly_error("Không bắt đầu nhận tín hiệu micro", &e.to_string()))?;
+        Ok(Self {
+            requested_device,
+            active_device_name,
+            stop,
+            _stream: Some(stream),
+            last_peak,
+            error,
+        })
+    }
+
+    /// Return the configured microphone name this monitor was opened for (empty means OS default).
+    pub fn requested_device(&self) -> &str {
+        &self.requested_device
+    }
+
+    /// Return the actual OS device name currently being monitored.
+    pub fn active_device_name(&self) -> &str {
+        &self.active_device_name
+    }
+
+    /// Take any asynchronous callback error reported by the audio stream.
+    pub fn take_error(&self) -> Option<String> {
+        self.error.lock().ok().and_then(|mut g| g.take())
     }
 }
 
@@ -283,21 +709,18 @@ impl Drop for VoiceRecorder {
 }
 
 impl VoiceRecorder {
-    /// Mở mic mặc định và bắt đầu thu. Lỗi (không mic / không quyền macOS /
-    /// thiết bị bận) trả `Err` message thân thiện để GUI toast — không panic.
+    /// Open the selected (or default) microphone and start recording.
     pub fn start() -> Result<Self> {
-        use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
         let host = cpal::default_host();
-        let input_dev = host.default_input_device().ok_or_else(|| {
-            anyhow::anyhow!("Không tìm thấy micro trên máy. Hãy cắm micro rồi thử lại.")
-        })?;
-        let in_cfg = input_dev
-            .default_input_config()
+        let preferred_mic = crate::media::selected_mic_device();
+        let (input_dev, _active_name) =
+            select_input_device(&host, &preferred_mic).ok_or_else(|| {
+                anyhow::anyhow!("Không tìm thấy micro trên máy. Hãy cắm micro rồi thử lại.")
+            })?;
+        let in_cfg = resolve_input_config(&input_dev)
             .map_err(|e| mic_friendly_error("Không mở được micro", &e.to_string()))?;
         let in_rate = in_cfg.sample_rate().0.max(1);
         let in_channels = (in_cfg.channels() as usize).max(1);
-        let sample_format = in_cfg.sample_format();
-        let in_cfg_std: cpal::StreamConfig = in_cfg.into();
         let pcm: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::with_capacity(16000 * 8)));
         let resamp: Arc<Mutex<RecResampler>> =
             Arc::new(Mutex::new(RecResampler::new(in_rate)));
@@ -313,65 +736,26 @@ impl VoiceRecorder {
             levels: levels.clone(),
         };
         let error = Arc::new(Mutex::new(None::<String>));
-        // Mỗi nhánh match cần err-callback riêng (closure không Copy).
-        let mk_err = |err_cb: Arc<Mutex<Option<String>>>| {
+        let err_cb = error.clone();
+        let stream = build_f32_input_stream(
+            &input_dev,
+            in_cfg,
+            move |data: &[f32]| ingest_interleaved_f32(&st, data, in_channels),
             move |e: cpal::StreamError| {
                 if let Ok(mut g) = err_cb.lock() {
                     if g.is_none() {
                         *g = Some(
-                            mic_friendly_error("Lỗi micro khi đang thu", &e.to_string()).to_string(),
+                            mic_friendly_error("Lỗi micro khi đang thu", &e.to_string())
+                                .to_string(),
                         );
                     }
                 }
-            }
-        };
-        // Build theo đúng sample format thiết bị quảng cáo (mic chỉ nhận
-        // integer sẽ fail nếu ép f32), convert về f32 rồi xử lý chung.
-        let stream = match sample_format {
-            cpal::SampleFormat::F32 => {
-                let st = st.clone();
-                input_dev.build_input_stream(
-                    &in_cfg_std,
-                    move |data: &[f32], _| ingest_interleaved(&st, data, in_channels, |v| v),
-                    mk_err(error.clone()),
-                    None,
-                )
-            }
-            cpal::SampleFormat::I16 => {
-                let st = st.clone();
-                input_dev.build_input_stream(
-                    &in_cfg_std,
-                    move |data: &[i16], _| {
-                        ingest_interleaved(&st, data, in_channels, |v| v as f32 / 32768.0)
-                    },
-                    mk_err(error.clone()),
-                    None,
-                )
-            }
-            cpal::SampleFormat::U16 => {
-                let st = st.clone();
-                input_dev.build_input_stream(
-                    &in_cfg_std,
-                    move |data: &[u16], _| {
-                        ingest_interleaved(&st, data, in_channels, |v| {
-                            (v as f32 - 32768.0) / 32768.0
-                        })
-                    },
-                    mk_err(error.clone()),
-                    None,
-                )
-            }
-            fmt => {
-                return Err(mic_friendly_error(
-                    "Không mở được micro để thu",
-                    &format!("định dạng mẫu không hỗ trợ ({fmt:?})"),
-                ));
-            }
-        }
+            },
+        )
         .map_err(|e| mic_friendly_error("Không mở được micro để thu", &e.to_string()))?;
-        stream.play().map_err(|e| {
-            anyhow::anyhow!("Không bắt đầu thu được ({e}). Kiểm tra quyền Micro trong System Settings → Privacy & Security → Microphone.")
-        })?;
+        stream
+            .play()
+            .map_err(|e| mic_friendly_error("Không bắt đầu thu được", &e.to_string()))?;
         Ok(Self {
             stop,
             _stream: Some(stream),
@@ -444,10 +828,11 @@ impl VoiceRecorder {
 }
 
 /// Encode captured 16 kHz mono PCM into an owner-only temporary voice file (AAC preferred, MP3 fallback).
-pub fn encode_pcm_to_voice_record(samples_vec: Vec<f32>) -> Result<VoiceRecord> {
+pub fn encode_pcm_to_voice_record(mut samples_vec: Vec<f32>) -> Result<VoiceRecord> {
     if samples_vec.is_empty() {
         anyhow::bail!("Chưa thu được âm thanh nào — hãy giữ micro và nói to hơn.");
     }
+    normalize_voice_pcm(&mut samples_vec);
     let duration_secs = (samples_vec.len() as u64).div_ceil(16000).max(1);
     let tag = crate::login::unix_now();
     let samples_n = samples_vec.len() as u64;
@@ -483,14 +868,29 @@ pub fn encode_pcm_to_voice_record(samples_vec: Vec<f32>) -> Result<VoiceRecord> 
     })
 }
 
-/// Message lỗi mic thân thiện, đặc biệt khi macOS từ chối quyền (không crash).
+/// Format a friendly Vietnamese microphone error message tailored to the host OS.
 fn mic_friendly_error(ctx: &str, raw: &str) -> anyhow::Error {
-    if raw.contains("Permission") || raw.contains("permission") || raw.contains("NotAllowed") {
-        anyhow::anyhow!(
-            "{ctx}: Zalo Lite chưa được cấp quyền Micro. Mở System Settings → Privacy & Security → Microphone và bật cho ứng dụng, rồi thử lại."
-        )
+    let low = raw.to_ascii_lowercase();
+    if low.contains("permission")
+        || low.contains("notallowed")
+        || low.contains("accessdenied")
+        || low.contains("access is denied")
+        || low.contains("0x80070005")
+    {
+        #[cfg(target_os = "windows")]
+        {
+            anyhow::anyhow!(
+                "{ctx}: Zalo Lite chưa được cấp quyền Micro. Mở Windows Settings → Privacy & security → Microphone và bật quyền cho ứng dụng desktop, rồi thử lại."
+            )
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            anyhow::anyhow!(
+                "{ctx}: Zalo Lite chưa được cấp quyền Micro. Mở System Settings → Privacy & Security → Microphone và bật cho ứng dụng, rồi thử lại."
+            )
+        }
     } else {
-        anyhow::anyhow!("{ctx} ({raw}). Kiểm tra micro có bị app khác giữ không.")
+        anyhow::anyhow!("{ctx} ({raw}). Kiểm tra micro có đang cắm hoặc bị ứng dụng khác chiếm độc quyền không.")
     }
 }
 
@@ -699,11 +1099,136 @@ pub fn run_loopback(seconds: u64) -> Result<()> {
 
 const MAX_DECODED_VOICE_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Decode an audio attachment (`aac`/`m4a`/`mp3`/`amr`/`opus`/`ogg`) into mono `f32` PCM
-/// at `target_rate` using `ffmpeg`.
-pub fn decode_audio_file_to_pcm(path: &std::path::Path, target_rate: u32) -> Result<Vec<f32>> {
+fn resample_mono_linear(samples: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
+    if samples.is_empty() || src_rate == 0 || dst_rate == 0 || src_rate == dst_rate {
+        return samples.to_vec();
+    }
+    let out_len = (((samples.len() as u64).saturating_mul(dst_rate as u64))
+        .div_ceil(src_rate as u64)) as usize;
+    let max_samples = (MAX_DECODED_VOICE_BYTES / 4) as usize;
+    let out_len = out_len.min(max_samples);
+    let mut out = Vec::with_capacity(out_len);
+    let ratio = src_rate as f64 / dst_rate as f64;
+    for i in 0..out_len {
+        let src_pos = i as f64 * ratio;
+        let idx = src_pos as usize;
+        if idx >= samples.len() {
+            break;
+        }
+        let frac = (src_pos - idx as f64) as f32;
+        let s0 = samples[idx];
+        let s1 = samples.get(idx + 1).copied().unwrap_or(s0);
+        out.push(s0 + (s1 - s0) * frac);
+    }
+    out
+}
+
+fn probe_symphonia_file(
+    path: &std::path::Path,
+    use_ext_hint: bool,
+) -> Result<symphonia::core::probe::ProbeResult> {
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+
+    let file = std::fs::File::open(path)?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if use_ext_hint {
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            hint.with_extension(ext);
+        }
+    }
+    let probed = symphonia::default::get_probe().format(
+        &hint,
+        mss,
+        &FormatOptions::default(),
+        &MetadataOptions::default(),
+    )?;
+    Ok(probed)
+}
+
+/// Pure-Rust audio decoder (`aac`/`m4a`/`mp3`/`wav`/`ogg`/`flac`) via `symphonia`,
+/// requiring no external `ffmpeg` binary.
+fn decode_audio_file_to_pcm_native(path: &std::path::Path, target_rate: u32) -> Result<Vec<f32>> {
+    use symphonia::core::audio::SampleBuffer;
+    use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+    use symphonia::core::errors::Error as SymError;
+
+    let mut probed = probe_symphonia_file(path, true)
+        .or_else(|_| probe_symphonia_file(path, false))
+        .map_err(|e| anyhow::anyhow!("Không nhận dạng được định dạng thoại ({e})"))?;
+
+    let track = probed
+        .format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .ok_or_else(|| anyhow::anyhow!("Tệp thoại không có track âm thanh hợp lệ"))?;
+    let track_id = track.id;
+    let mut src_rate = track.codec_params.sample_rate.unwrap_or(target_rate.max(8000));
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| anyhow::anyhow!("Không tạo được bộ giải mã thoại ({e})"))?;
+
+    let max_samples = (MAX_DECODED_VOICE_BYTES / 4) as usize;
+    let mut mono = Vec::new();
+    let mut sample_buf: Option<SampleBuffer<f32>> = None;
+
+    loop {
+        let packet = match probed.format.next_packet() {
+            Ok(pkt) => pkt,
+            Err(SymError::IoError(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(SymError::ResetRequired) => {
+                decoder.reset();
+                continue;
+            }
+            Err(_) => break,
+        };
+        if packet.track_id() != track_id {
+            continue;
+        }
+        let decoded = match decoder.decode(&packet) {
+            Ok(d) => d,
+            Err(SymError::DecodeError(_)) => continue,
+            Err(SymError::IoError(_)) => break,
+            Err(SymError::ResetRequired) => {
+                decoder.reset();
+                continue;
+            }
+            Err(e) => return Err(anyhow::anyhow!("Lỗi giải mã khung âm thanh ({e})")),
+        };
+        let spec = *decoded.spec();
+        if spec.rate > 0 {
+            src_rate = spec.rate;
+        }
+        let channels = spec.channels.count().max(1);
+        let needed_frames = decoded.capacity() as u64;
+        let buf = sample_buf.get_or_insert_with(|| SampleBuffer::<f32>::new(needed_frames, spec));
+        if buf.capacity() < decoded.capacity() * channels {
+            *buf = SampleBuffer::<f32>::new(needed_frames, spec);
+        }
+        buf.copy_interleaved_ref(decoded);
+        let interleaved = buf.samples();
+        for frame in interleaved.chunks(channels) {
+            let sum: f32 = frame.iter().copied().sum();
+            mono.push((sum / frame.len().max(1) as f32).clamp(-1.0, 1.0));
+            if mono.len() > max_samples {
+                anyhow::bail!("Tệp tin nhắn thoại vượt quá giới hạn giải mã");
+            }
+        }
+    }
+
+    if mono.is_empty() {
+        anyhow::bail!("Giải mã nội bộ không thu được mẫu âm thanh nào");
+    }
+    Ok(resample_mono_linear(&mono, src_rate, target_rate.max(8000)))
+}
+
+fn decode_audio_file_to_pcm_ffmpeg(path: &std::path::Path, target_rate: u32) -> Result<Vec<f32>> {
     let rate_str = target_rate.max(8000).to_string();
-    let mut cmd = std::process::Command::new("ffmpeg");
+    let mut cmd = crate::media::ffmpeg_command();
     hide_console_window(&mut cmd);
     let mut child = cmd
         .args([
@@ -743,6 +1268,17 @@ pub fn decode_audio_file_to_pcm(path: &std::path::Path, target_rate: u32) -> Res
         samples.push(f32::from_le_bytes(chunk));
     }
     Ok(samples)
+}
+
+/// Decode an audio attachment (`aac`/`m4a`/`mp3`/`wav`/`ogg`/`flac`/`amr`) into mono `f32` PCM
+/// at `target_rate` using the built-in pure-Rust decoder first, falling back to `ffmpeg` only for
+/// legacy codecs such as AMR.
+pub fn decode_audio_file_to_pcm(path: &std::path::Path, target_rate: u32) -> Result<Vec<f32>> {
+    match decode_audio_file_to_pcm_native(path, target_rate) {
+        Ok(samples) => Ok(samples),
+        Err(native_err) => decode_audio_file_to_pcm_ffmpeg(path, target_rate)
+            .map_err(|ff_err| anyhow::anyhow!("{native_err}; {ff_err}")),
+    }
 }
 
 #[derive(Clone)]
@@ -895,6 +1431,44 @@ impl VoicePlaybackHandle {
                                     &st,
                                     |v| ((v * 0.5 + 0.5) * u16::MAX as f32) as u16,
                                     32768_u16,
+                                );
+                            },
+                            |e| eprintln!("voice output stream error: {e}"),
+                            None,
+                        )
+                    }
+                    cpal::SampleFormat::I32 => {
+                        let s = samples.clone();
+                        let st = shared_state.clone();
+                        output_dev.build_output_stream(
+                            &cfg_std,
+                            move |out: &mut [i32], _| {
+                                write_playback_samples(
+                                    out,
+                                    out_channels,
+                                    &s,
+                                    &st,
+                                    |v| (v as f64 * i32::MAX as f64) as i32,
+                                    0_i32,
+                                );
+                            },
+                            |e| eprintln!("voice output stream error: {e}"),
+                            None,
+                        )
+                    }
+                    cpal::SampleFormat::U8 => {
+                        let s = samples.clone();
+                        let st = shared_state.clone();
+                        output_dev.build_output_stream(
+                            &cfg_std,
+                            move |out: &mut [u8], _| {
+                                write_playback_samples(
+                                    out,
+                                    out_channels,
+                                    &s,
+                                    &st,
+                                    |v| ((v * 0.5 + 0.5) * u8::MAX as f32) as u8,
+                                    128_u8,
                                 );
                             },
                             |e| eprintln!("voice output stream error: {e}"),

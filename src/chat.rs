@@ -2696,9 +2696,192 @@ pub(crate) async fn send_message_with_client_id(
     Ok(resp)
 }
 
+/// Wire mention descriptor (`mentionInfo` entry for `/api/group/mention`, `/api/group/quote`,
+/// and `/api/group/sendlink`). `pos` and `len` are UTF-16 code-unit offsets into the sent text.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OutgoingMention {
+    pub pos: usize,
+    pub uid: String,
+    pub len: usize,
+    #[serde(rename = "type")]
+    pub mention_type: i32,
+}
+
+fn mention_boundary_after(s: &str, byte_len: usize) -> bool {
+    s.get(byte_len..)
+        .and_then(|rest| rest.chars().next())
+        .is_none_or(|ch| !ch.is_alphanumeric() && ch != '_')
+}
+
+fn match_mention_name_prefix(after_at: &str, name: &str, case_insensitive: bool) -> Option<usize> {
+    if name.is_empty() {
+        return None;
+    }
+    if after_at.starts_with(name) && mention_boundary_after(after_at, name.len()) {
+        return Some(name.len());
+    }
+    if !case_insensitive {
+        return None;
+    }
+    let name_chars: Vec<char> = name.chars().collect();
+    let mut byte_end = 0usize;
+    let mut after_chars = after_at.char_indices();
+    for nc in name_chars {
+        let Some((idx, ac)) = after_chars.next() else {
+            return None;
+        };
+        if ac.to_lowercase().ne(nc.to_lowercase()) {
+            return None;
+        }
+        byte_end = idx + ac.len_utf8();
+    }
+    if mention_boundary_after(after_at, byte_end) {
+        Some(byte_end)
+    } else {
+        None
+    }
+}
+
+/// Resolve `@All` and `@MemberName` mentions in `text` into Zalo UTF-16 `mentionInfo` entries.
+///
+/// `candidates` is ordered by priority (explicitly picked composer mentions first, followed by
+/// group members as `(uid, display_name)` pairs). Longer display names win before shorter prefixes
+/// so `@Anh` is never truncated to `@An`.
+pub fn build_outgoing_mentions(
+    text: &str,
+    candidates: &[(String, String)],
+) -> Vec<OutgoingMention> {
+    if text.is_empty() || !text.contains('@') {
+        return Vec::new();
+    }
+    let mut pool: Vec<(String, String, bool)> = Vec::new();
+    for &(label, uid) in &[
+        ("Tất cả", "-1"),
+        ("Tat ca", "-1"),
+        ("All", "-1"),
+    ] {
+        pool.push((uid.to_string(), label.to_string(), true));
+    }
+    for (uid, raw_name) in candidates {
+        let uid_clean = uid.trim();
+        let name_clean = raw_name.trim().trim_start_matches('@').trim();
+        if uid_clean.is_empty() || name_clean.is_empty() {
+            continue;
+        }
+        let is_all = uid_clean == "-1";
+        if !pool
+            .iter()
+            .any(|(u, n, _)| u == uid_clean && n == name_clean)
+        {
+            pool.push((uid_clean.to_string(), name_clean.to_string(), is_all));
+        }
+    }
+    pool.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    let mut total_utf16_len = 0usize;
+    let max_utf16_len = text.encode_utf16().count();
+
+    while offset < text.len() {
+        let Some(rel) = text[offset..].find('@') else {
+            break;
+        };
+        let at_byte = offset + rel;
+        let prev_ident = text[..at_byte]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '.' || c == '_');
+        if prev_ident {
+            offset = at_byte + 1;
+            continue;
+        }
+        let after = &text[at_byte + 1..];
+        let mut matched: Option<(&str, usize, i32)> = None;
+        for (uid, name, is_all) in &pool {
+            if let Some(name_bytes) = match_mention_name_prefix(after, name, *is_all) {
+                let mtype = if uid == "-1" { 1 } else { 0 };
+                matched = Some((uid.as_str(), name_bytes, mtype));
+                break;
+            }
+        }
+        if matched.is_none() {
+            for (uid, name, _) in &pool {
+                if let Some(name_bytes) = match_mention_name_prefix(after, name, true) {
+                    let mtype = if uid == "-1" { 1 } else { 0 };
+                    matched = Some((uid.as_str(), name_bytes, mtype));
+                    break;
+                }
+            }
+        }
+        if let Some((uid, name_bytes, mention_type)) = matched {
+            let span_end = at_byte + 1 + name_bytes;
+            let pos = text[..at_byte].encode_utf16().count();
+            let len = text[at_byte..span_end].encode_utf16().count();
+            if len > 0 && total_utf16_len.saturating_add(len) <= max_utf16_len {
+                total_utf16_len = total_utf16_len.saturating_add(len);
+                out.push(OutgoingMention {
+                    pos,
+                    uid: uid.to_string(),
+                    len,
+                    mention_type,
+                });
+            }
+            offset = span_end;
+        } else {
+            offset = at_byte + 1;
+        }
+    }
+    out
+}
+
+/// Build the `(api_path, body)` tuple for a group text message: uses `/api/group/mention` with
+/// serialized `mentionInfo` when `mentions` is non-empty, or `/api/group/sendmsg` otherwise.
+pub fn build_group_text_send_request(
+    grid: &str,
+    text: &str,
+    mentions: &[OutgoingMention],
+    client_id: u64,
+    imei: &str,
+) -> (&'static str, Value) {
+    let clean_grid = canonical_group_id(grid);
+    let (clean_text, text_props_opt) = extract_zalo_rtf_text_properties(text);
+    let mut body = obj(&[
+        ("grid", json!(clean_grid)),
+        ("message", json!(clean_text)),
+        ("clientId", json!(client_id)),
+        ("imei", json!(imei)),
+        ("visibility", json!(0)),
+    ]);
+    if let (Some(tp), Some(map)) = (text_props_opt, body.as_object_mut()) {
+        map.insert("textProperties".into(), json!(tp));
+    }
+    let api_path = if !mentions.is_empty() {
+        if let (Ok(mention_json), Some(map)) =
+            (serde_json::to_string(mentions), body.as_object_mut())
+        {
+            map.insert("mentionInfo".into(), json!(mention_json));
+            map.insert("ttl".into(), json!(0));
+            "/api/group/mention"
+        } else {
+            "/api/group/sendmsg"
+        }
+    } else {
+        "/api/group/sendmsg"
+    };
+    (api_path, body)
+}
+
 /// Send a group text message: `POST {domains.group}/api/group/sendmsg?{common}`
 pub async fn send_group_message(s: &Session, grid: &str, text: &str) -> Result<Value> {
-    send_group_message_with_client_id(s, grid, text, next_client_message_id()).await
+    send_group_message_with_mentions_and_client_id(
+        s,
+        grid,
+        text,
+        &[],
+        next_client_message_id(),
+    )
+    .await
 }
 
 /// Preserve the request client ID for reconciliation with a later server echo.
@@ -2708,30 +2891,24 @@ pub(crate) async fn send_group_message_with_client_id(
     text: &str,
     now: u64,
 ) -> Result<Value> {
+    send_group_message_with_mentions_and_client_id(s, grid, text, &[], now).await
+}
+
+/// Send a group text message with optional Zalo `mentionInfo` via `/api/group/mention`
+/// (or `/api/group/sendmsg` when `mentions` is empty).
+pub(crate) async fn send_group_message_with_mentions_and_client_id(
+    s: &Session,
+    grid: &str,
+    text: &str,
+    mentions: &[OutgoingMention],
+    now: u64,
+) -> Result<Value> {
     if s.login.is_none() {
         anyhow::bail!("chưa đăng nhập");
     }
-    let clean_grid = grid
-        .trim_start_matches("group_")
-        .trim_start_matches('g')
-        .trim_start_matches('G');
-    let (clean_text, text_props_opt) = extract_zalo_rtf_text_properties(text);
-    let mut body = obj(&[
-        ("grid", json!(clean_grid)),
-        ("message", json!(clean_text)),
-        ("clientId", json!(now)),
-        ("imei", json!(s.imei)),
-        ("visibility", json!(0)),
-    ]);
-    if let (Some(tp), Some(map)) = (text_props_opt, body.as_object_mut()) {
-        map.insert("textProperties".into(), json!(tp));
-    }
+    let (api_path, body) = build_group_text_send_request(grid, text, mentions, now, &s.imei);
     let params = s.encoded_params(&body)?;
-    let url = format!(
-        "{}/api/group/sendmsg?{}",
-        s.domains.group,
-        s.common_params()
-    );
+    let url = format!("{}{api_path}?{}&nretry=0", s.domains.group, s.common_params());
     let form = format!("params={params}");
     let resp = s.post_form(&url, form).await?;
     let resp = s.maybe_decrypt(resp, s.session_key_bytes()).await;
@@ -2844,7 +3021,13 @@ fn file_id_key(v: &Value) -> Option<String> {
     }
 }
 
-/// Parse `file_done`, `video_done`, and `voice_aac_success` async upload completion events.
+/// Mark the background WS / `lp_control` async-upload listener active so file and voice uploads
+/// wait for `file_done` / `voice_aac_success` events even before the first control frame arrives.
+pub fn mark_file_done_listener_active() {
+    FILE_DONE_LISTENER_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Parse `file_done`, `video_done`, `voice_done`, and `voice_aac_success` async upload completion events.
 pub fn extract_async_upload_controls(data_node: &Value) -> Vec<AsyncUploadDone> {
     let mut candidates: Vec<&Value> = Vec::new();
     if let Some(arr) = data_node.get("controls").and_then(Value::as_array) {
@@ -2864,8 +3047,15 @@ pub fn extract_async_upload_controls(data_node: &Value) -> Vec<AsyncUploadDone> 
     let mut out = Vec::new();
     for item in candidates {
         let c = item.get("content").unwrap_or(item);
-        let act_type = c.get("act_type").and_then(Value::as_str).unwrap_or("");
-        if !matches!(act_type, "file_done" | "video_done" | "voice_aac_success") {
+        let act_type = c
+            .get("act_type")
+            .or_else(|| c.get("act"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !matches!(
+            act_type,
+            "file_done" | "video_done" | "voice_aac_success" | "voice_done"
+        ) {
             continue;
         }
         let raw_data = c.get("data").unwrap_or(&Value::Null);
@@ -2879,13 +3069,16 @@ pub fn extract_async_upload_controls(data_node: &Value) -> Vec<AsyncUploadDone> 
         let Some(file_id) = c
             .get("fileId")
             .or_else(|| d.get("fileId"))
+            .or_else(|| d.get("file_id"))
+            .or_else(|| c.get("clientFileId"))
+            .or_else(|| d.get("clientFileId"))
             .and_then(file_id_key)
         else {
             continue;
         };
-        if act_type == "voice_aac_success" {
-            let aac = pick_str(d, &["6", "aac", "m4a", "m4aUrl", "url", "fileUrl"]);
-            let amr = pick_str(d, &["5", "amr", "voiceUrl"]);
+        if matches!(act_type, "voice_aac_success" | "voice_done") {
+            let aac = pick_str(d, &["6", "aac", "m4a", "m4aUrl", "url", "fileUrl", "href"]);
+            let amr = pick_str(d, &["5", "amr", "voiceUrl", "normalUrl"]);
             let Some(primary_url) = amr.clone().or_else(|| aac.clone()) else {
                 continue;
             };
@@ -2895,7 +3088,7 @@ pub fn extract_async_upload_controls(data_node: &Value) -> Vec<AsyncUploadDone> 
                 aac_url: aac,
             });
         } else {
-            let Some(url) = pick_str(d, &["url", "fileUrl"]) else {
+            let Some(url) = pick_str(d, &["url", "fileUrl", "href", "normalUrl"]) else {
                 continue;
             };
             out.push(AsyncUploadDone {
@@ -4056,7 +4249,109 @@ pub fn build_native_voice_forward_params(spec: &NativeVoiceForward<'_>) -> Value
     Value::Object(params)
 }
 
-/// Upload and commit a voice message (`12060`/`12063` + `voice_aac_success` + `forward msgType=3`).
+/// Build `params` JSON for uploading a voice recording via Zalo Web's `asyncfile/upload` endpoint
+/// (used directly for MP3 fallback recordings and as fallback when `/voice/upload` is rejected).
+pub fn build_voice_async_upload_params(
+    clean_target: &str,
+    is_group: bool,
+    client_id: u64,
+    file_name: &str,
+    file_size: u64,
+    imei: &str,
+) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("totalChunk".into(), json!(1));
+    m.insert("chunkId".into(), json!(1));
+    m.insert("fileName".into(), json!(file_name));
+    m.insert("clientId".into(), json!(client_id));
+    m.insert("totalSize".into(), json!(file_size));
+    m.insert("imei".into(), json!(imei));
+    m.insert("isE2EE".into(), json!(0));
+    m.insert("jxl".into(), json!(0));
+    if is_group {
+        m.insert("grid".into(), json!(clean_target));
+    } else {
+        m.insert("toid".into(), json!(clean_target));
+    }
+    Value::Object(m)
+}
+
+async fn upload_voice_via_asyncfile(
+    s: &Session,
+    file_host: &str,
+    clean_target: &str,
+    is_group: bool,
+    client_id: u64,
+    file_name: &str,
+    voice_bytes: &[u8],
+) -> Result<(String, String)> {
+    let (upload_ep, target_type) = if is_group {
+        ("/api/group/asyncfile/upload", 11)
+    } else {
+        ("/api/message/asyncfile/upload", 2)
+    };
+    let params_obj = build_voice_async_upload_params(
+        clean_target,
+        is_group,
+        client_id,
+        file_name,
+        voice_bytes.len() as u64,
+        &s.imei,
+    );
+    let params = s.encoded_params(&params_obj)?;
+    let url = format!(
+        "{file_host}{upload_ep}?{}&params={params}&type={target_type}",
+        s.common_params()
+    );
+    let up_raw = s
+        .post_multipart(
+            &url,
+            "chunkContent",
+            file_name,
+            "application/octet-stream",
+            voice_bytes,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("tải lên tin nhắn thoại (asyncfile) thất bại: {e}"))?;
+    let dec = s.maybe_decrypt(up_raw, s.session_key_bytes()).await;
+    if let Some(code) = dec.get("error_code").and_then(Value::as_i64) {
+        if code != 0 {
+            let msg = dec
+                .get("error_message")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            return Err(crate::session::SessionError::new(code, msg).into());
+        }
+    }
+    let data_node = dec.get("data").unwrap_or(&dec);
+    let mut primary = pick_str(
+        data_node,
+        &["5", "amr", "voiceUrl", "fileUrl", "url", "normalUrl", "href"],
+    )
+    .unwrap_or_default();
+    let mut aac = pick_str(data_node, &["6", "aac", "m4a", "m4aUrl"]).unwrap_or_default();
+    let listener_ready = FILE_DONE_LISTENER_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+        || crate::socket::is_connected();
+    if primary.is_empty() && aac.is_empty() && listener_ready {
+        let fid = pick_str(data_node, &["fileId", "clientFileId"])
+            .filter(|id| id != "-1")
+            .unwrap_or_default();
+        if !fid.is_empty() {
+            if let Some(done) = wait_for_async_upload_done(&fid, VOICE_DONE_TIMEOUT).await {
+                primary = done.primary_url;
+                aac = done.aac_url.unwrap_or_default();
+            } else {
+                crate::logger::log_error(
+                    "chat::send_voice",
+                    &format!("no file_done event for asyncfile voice fileId {fid} within {VOICE_DONE_TIMEOUT:?}"),
+                );
+            }
+        }
+    }
+    Ok((primary, aac))
+}
+
+/// Upload and commit a voice message (`voice/upload` or `asyncfile/upload` + `forward msgType=3`).
 pub async fn send_voice_message(
     s: &Session,
     to_id: &str,
@@ -4089,97 +4384,164 @@ pub async fn send_voice_message(
         to_id.to_string()
     };
     let client_id = next_client_message_id();
-    let file_type = if file_name.to_ascii_lowercase().contains(".amr") {
-        "amr"
-    } else {
-        "aac"
-    };
-    let (upload_ep, target_type, params_obj) = if is_group {
-        let m = obj(&[
-            ("grid", json!(clean_target)),
-            ("clientId", json!(client_id.to_string())),
-            ("fileName", json!(file_name.clone())),
-            ("fileSize", json!(file_size)),
-            ("totalSize", json!(file_size)),
-            ("totalChunk", json!(1)),
-            ("chunkId", json!(1)),
-            ("duration", json!(duration_secs)),
-            ("fileType", json!(file_type)),
-            ("imei", json!(s.imei.clone())),
-            ("isE2EE", json!(0)),
-        ]);
-        ("/api/group/voice/upload", 11, m)
-    } else {
-        let m = obj(&[
-            ("toid", json!(clean_target)),
-            ("clientId", json!(client_id.to_string())),
-            ("fileName", json!(file_name.clone())),
-            ("fileSize", json!(file_size)),
-            ("totalSize", json!(file_size)),
-            ("totalChunk", json!(1)),
-            ("chunkId", json!(1)),
-            ("duration", json!(duration_secs)),
-            ("fileType", json!(file_type)),
-            ("imei", json!(s.imei.clone())),
-            ("isE2EE", json!(0)),
-        ]);
-        ("/api/message/voice/upload", 2, m)
-    };
-    let params = s.encoded_params(&params_obj)?;
-    let url = format!(
-        "{file_host}{upload_ep}?{}&params={params}&type={target_type}",
-        s.common_params()
-    );
-    let up_raw = s
-        .post_multipart(&url, "chunkContent", &file_name, mime, &voice_bytes)
-        .await
-        .map_err(|e| anyhow::anyhow!("tải lên tin nhắn thoại thất bại: {e}"))?;
-    let mut send_resp = s.maybe_decrypt(up_raw, s.session_key_bytes()).await;
-    if let Some(code) = send_resp.get("error_code").and_then(Value::as_i64) {
-        if code != 0 {
-            let msg = send_resp
-                .get("error_message")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
-            return Err(crate::session::SessionError::new(code, msg).into());
-        }
-    }
+    let lower_name = file_name.to_ascii_lowercase();
+    let is_mp3 = lower_name.ends_with(".mp3") || mime.eq_ignore_ascii_case("audio/mpeg");
+    let listener_ready = FILE_DONE_LISTENER_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+        || crate::socket::is_connected();
 
-    let data_node = send_resp.get("data").unwrap_or(&send_resp);
-    let direct_msg_id = pick_str(data_node, &["msgId"]).filter(|id| !id.is_empty() && id != "0");
-    let mut amr_url = pick_str(data_node, &["5", "amr", "voiceUrl", "fileUrl", "url", "href"])
-        .unwrap_or_default();
-    let mut aac_url = pick_str(data_node, &["6", "aac", "m4a", "m4aUrl"]).unwrap_or_default();
+    let mut amr_url = String::new();
+    let mut aac_url = String::new();
+    let mut primary_err: Option<anyhow::Error> = None;
 
-    if amr_url.is_empty()
-        && aac_url.is_empty()
-        && FILE_DONE_LISTENER_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
-    {
-        let fid = pick_str(data_node, &["fileId"]).filter(|id| id != "-1").unwrap_or_default();
-        if !fid.is_empty() {
-            if let Some(done) = wait_for_async_upload_done(&fid, VOICE_DONE_TIMEOUT).await {
-                amr_url = done.primary_url;
-                aac_url = done.aac_url.unwrap_or_default();
-                if let Some(obj) = send_resp.get_mut("data").and_then(Value::as_object_mut) {
-                    obj.insert("fileUrl".into(), Value::String(amr_url.clone()));
-                    if !aac_url.is_empty() {
-                        obj.insert("aac".into(), Value::String(aac_url.clone()));
+    if !is_mp3 {
+        let file_type = if lower_name.contains(".amr") {
+            "amr"
+        } else {
+            "aac"
+        };
+        let (upload_ep, target_type, params_obj) = if is_group {
+            let m = obj(&[
+                ("grid", json!(clean_target)),
+                ("clientId", json!(client_id.to_string())),
+                ("fileName", json!(file_name.clone())),
+                ("fileSize", json!(file_size)),
+                ("totalSize", json!(file_size)),
+                ("totalChunk", json!(1)),
+                ("chunkId", json!(1)),
+                ("duration", json!(duration_secs)),
+                ("fileType", json!(file_type)),
+                ("imei", json!(s.imei.clone())),
+                ("isE2EE", json!(0)),
+            ]);
+            ("/api/group/voice/upload", 11, m)
+        } else {
+            let m = obj(&[
+                ("toid", json!(clean_target)),
+                ("clientId", json!(client_id.to_string())),
+                ("fileName", json!(file_name.clone())),
+                ("fileSize", json!(file_size)),
+                ("totalSize", json!(file_size)),
+                ("totalChunk", json!(1)),
+                ("chunkId", json!(1)),
+                ("duration", json!(duration_secs)),
+                ("fileType", json!(file_type)),
+                ("imei", json!(s.imei.clone())),
+                ("isE2EE", json!(0)),
+            ]);
+            ("/api/message/voice/upload", 2, m)
+        };
+        let params = s.encoded_params(&params_obj)?;
+        let url = format!(
+            "{file_host}{upload_ep}?{}&params={params}&type={target_type}",
+            s.common_params()
+        );
+        match s
+            .post_multipart(&url, "chunkContent", &file_name, mime, &voice_bytes)
+            .await
+        {
+            Ok(up_raw) => {
+                let mut send_resp = s.maybe_decrypt(up_raw, s.session_key_bytes()).await;
+                let err_code = send_resp
+                    .get("error_code")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                if err_code != 0 {
+                    let msg = send_resp
+                        .get("error_message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    crate::logger::log_error(
+                        "chat::send_voice",
+                        &format!("voice/upload error_code={err_code} ({msg}), falling back to asyncfile/upload"),
+                    );
+                    primary_err = Some(crate::session::SessionError::new(err_code, msg).into());
+                } else {
+                    let data_node = send_resp.get("data").unwrap_or(&send_resp);
+                    let direct_msg_id =
+                        pick_str(data_node, &["msgId"]).filter(|id| !id.is_empty() && id != "0");
+                    amr_url = pick_str(
+                        data_node,
+                        &["5", "amr", "voiceUrl", "fileUrl", "url", "href"],
+                    )
+                    .unwrap_or_default();
+                    aac_url = pick_str(data_node, &["6", "aac", "m4a", "m4aUrl"])
+                        .unwrap_or_default();
+
+                    if amr_url.is_empty() && aac_url.is_empty() && listener_ready {
+                        let fid = pick_str(data_node, &["fileId", "clientFileId"])
+                            .filter(|id| id != "-1")
+                            .unwrap_or_default();
+                        if !fid.is_empty() {
+                            if let Some(done) = wait_for_async_upload_done(
+                                &fid,
+                                std::time::Duration::from_secs(10),
+                            )
+                            .await
+                            {
+                                amr_url = done.primary_url;
+                                aac_url = done.aac_url.unwrap_or_default();
+                                if let Some(obj) =
+                                    send_resp.get_mut("data").and_then(Value::as_object_mut)
+                                {
+                                    obj.insert("fileUrl".into(), Value::String(amr_url.clone()));
+                                    if !aac_url.is_empty() {
+                                        obj.insert("aac".into(), Value::String(aac_url.clone()));
+                                    }
+                                }
+                            } else {
+                                crate::logger::log_error(
+                                    "chat::send_voice",
+                                    &format!("no voice_aac_success event for fileId {fid}, falling back to asyncfile/upload"),
+                                );
+                            }
+                        }
+                    }
+
+                    if direct_msg_id.is_some() && (!amr_url.is_empty() || !aac_url.is_empty()) {
+                        let cm = parse_voice_send_response(&send_resp, client_id, duration_secs)?;
+                        return Ok((send_resp, cm));
                     }
                 }
-            } else {
+            }
+            Err(e) => {
                 crate::logger::log_error(
                     "chat::send_voice",
-                    &format!("no voice_aac_success event for fileId {fid} within {VOICE_DONE_TIMEOUT:?}"),
+                    &format!("voice/upload transport failed ({e}), falling back to asyncfile/upload"),
                 );
+                primary_err = Some(e);
             }
         }
     }
 
-    if let Some(msg_id) = direct_msg_id {
-        if !amr_url.is_empty() || !aac_url.is_empty() {
-            let _ = msg_id;
-            let cm = parse_voice_send_response(&send_resp, client_id, duration_secs)?;
-            return Ok((send_resp, cm));
+    if amr_url.is_empty() && aac_url.is_empty() {
+        let fallback_cid = if is_mp3 {
+            client_id
+        } else {
+            next_client_message_id()
+        };
+        match upload_voice_via_asyncfile(
+            s,
+            file_host,
+            &clean_target,
+            is_group,
+            fallback_cid,
+            &file_name,
+            &voice_bytes,
+        )
+        .await
+        {
+            Ok((p_url, a_url)) => {
+                amr_url = p_url;
+                aac_url = a_url;
+            }
+            Err(e) => {
+                if let Some(first_err) = primary_err {
+                    return Err(anyhow::anyhow!(
+                        "tải lên tin nhắn thoại thất bại ({first_err}; fallback: {e})"
+                    ));
+                }
+                return Err(e);
+            }
         }
     }
 
@@ -4214,9 +4576,9 @@ pub async fn send_voice_message(
         duration_ms,
     });
     let enc = s.encoded_params(&fwd_params)?;
-    let fwd_url = format!("{file_host}{fwd_ep}?{}", s.common_params());
+    let fwd_path_and_q = format!("{fwd_ep}?{}", s.common_params());
     let fwd_raw = s
-        .post_form(&fwd_url, format!("params={enc}"))
+        .post_endpoint_form("file", &fwd_path_and_q, format!("params={enc}"))
         .await
         .map_err(|e| anyhow::anyhow!("gửi tin nhắn thoại thất bại: {e}"))?;
     let fwd_resp = s.maybe_decrypt(fwd_raw, s.session_key_bytes()).await;
@@ -4797,6 +5159,19 @@ pub async fn send_link_message_with_client_id(
     is_group: bool,
     now: u64,
 ) -> Result<Value> {
+    send_link_message_with_mentions_and_client_id(s, to_id, text, meta, is_group, &[], now).await
+}
+
+/// Send a rich link message with optional group `mentionInfo` metadata.
+pub(crate) async fn send_link_message_with_mentions_and_client_id(
+    s: &Session,
+    to_id: &str,
+    text: &str,
+    meta: &LinkMetadata,
+    is_group: bool,
+    mentions: &[OutgoingMention],
+    now: u64,
+) -> Result<Value> {
     if s.login.is_none() {
         anyhow::bail!("chưa đăng nhập");
     }
@@ -4822,10 +5197,12 @@ pub async fn send_link_message_with_client_id(
 
     let res: Result<Value> = async {
         if is_group {
-            let clean_grid = to_id
-                .trim_start_matches("group_")
-                .trim_start_matches('g')
-                .trim_start_matches('G');
+            let clean_grid = canonical_group_id(to_id);
+            let mention_info = if mentions.is_empty() {
+                "[]".to_string()
+            } else {
+                serde_json::to_string(mentions).unwrap_or_else(|_| "[]".to_string())
+            };
             let body = obj(&[
                 ("grid", json!(clean_grid)),
                 ("msg", json!(msg_str)),
@@ -4837,7 +5214,7 @@ pub async fn send_link_message_with_client_id(
                 ("type", json!(0)),
                 ("media", json!(media_json)),
                 ("clientId", json!(now)),
-                ("mentionInfo", json!("[]")),
+                ("mentionInfo", json!(mention_info)),
                 ("language", json!("vi")),
                 ("ttl", json!(0)),
                 ("imei", json!(s.imei)),
@@ -4910,7 +5287,14 @@ pub async fn send_link_message_with_client_id(
                 format!("{msg_str}\n{}", meta.url)
             };
             if is_group {
-                send_group_message_with_client_id(s, to_id, &fallback_text, now).await
+                send_group_message_with_mentions_and_client_id(
+                    s,
+                    to_id,
+                    &fallback_text,
+                    mentions,
+                    now,
+                )
+                .await
             } else {
                 send_message_with_client_id(s, to_id, &fallback_text, now).await
             }
@@ -6463,6 +6847,20 @@ pub(crate) async fn send_quote_message_with_client_id(
     is_group: bool,
     now: u64,
 ) -> Result<Value> {
+    send_quote_message_with_mentions_and_client_id(s, to_id, text, quoted, is_group, &[], now)
+        .await
+}
+
+/// Send a quote-reply message with optional group `mentionInfo` metadata.
+pub(crate) async fn send_quote_message_with_mentions_and_client_id(
+    s: &Session,
+    to_id: &str,
+    text: &str,
+    quoted: &ChatMessage,
+    is_group: bool,
+    mentions: &[OutgoingMention],
+    now: u64,
+) -> Result<Value> {
     if s.login.is_none() {
         anyhow::bail!("chưa đăng nhập");
     }
@@ -6498,10 +6896,7 @@ pub(crate) async fn send_quote_message_with_client_id(
             anyhow::bail!("quoted message has no server id");
         }
         if is_group {
-            let clean_grid = to_id
-                .trim_start_matches("group_")
-                .trim_start_matches('g')
-                .trim_start_matches('G');
+            let clean_grid = canonical_group_id(to_id);
             let (clean_text, text_props_opt) = extract_zalo_rtf_text_properties(text);
             let mut body = obj(&[
                 ("grid", json!(clean_grid)),
@@ -6519,6 +6914,13 @@ pub(crate) async fn send_quote_message_with_client_id(
                 ("imei", json!(s.imei)),
                 ("zsource", json!(101)),
             ]);
+            if !mentions.is_empty() {
+                if let (Ok(mention_json), Some(map)) =
+                    (serde_json::to_string(mentions), body.as_object_mut())
+                {
+                    map.insert("mentionInfo".into(), json!(mention_json));
+                }
+            }
             if let (Some(tp), Some(map)) = (text_props_opt, body.as_object_mut()) {
                 map.insert("textProperties".into(), json!(tp));
             }
@@ -6592,7 +6994,7 @@ pub(crate) async fn send_quote_message_with_client_id(
                 &format!("quote failed, sending without reply link: {err}"),
             );
             if is_group {
-                send_group_message_with_client_id(s, to_id, text, now).await
+                send_group_message_with_mentions_and_client_id(s, to_id, text, mentions, now).await
             } else {
                 send_message_with_client_id(s, to_id, text, now).await
             }
@@ -10892,6 +11294,7 @@ pub fn merge_previews_for_account(
                     });
                 }
             }
+            crate::unread::merge_read_points(threads, data_node);
             found_list = true;
         }
         if !found_list {
@@ -12259,6 +12662,7 @@ pub async fn set_unread_mark(
     } else {
         (Vec::<&str>::new(), vec![clean])
     };
+    let now_ms = crate::login::unix_now().saturating_mul(1000);
     let (path, inner) = if unread {
         (
             "/api/conv/addUnreadMark",
@@ -12269,13 +12673,19 @@ pub async fn set_unread_mark(
             }),
         )
     } else {
+        let entry = json!([{ "id": clean, "ts": now_ms }]);
+        let (group_data, user_data) = if is_group {
+            (entry, json!([]))
+        } else {
+            (json!([]), entry)
+        };
         (
             "/api/conv/removeUnreadMark",
             json!({
                 "convsGroup": convs_group,
                 "convsUser": convs_user,
-                "convsGroupData": [],
-                "convsUserData": []
+                "convsGroupData": group_data,
+                "convsUserData": user_data
             }),
         )
     };
@@ -12538,6 +12948,7 @@ pub struct SeenEvent {
     pub thread_id: String,
     pub uid: String,
     pub seen_ts: i64,
+    pub seen_msg_id: Option<String>,
 }
 
 /// Parse `act_type: "typing"` and `act_type: "seen"` controls from WebSocket `ev.payload` or `lp_control`.
@@ -12672,10 +13083,17 @@ pub fn extract_typing_and_seen_controls(data_node: &Value) -> (Vec<TypingEvent>,
                 .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
                 .unwrap_or(0);
 
+            let seen_msg_id = value_as_id_string(
+                d.get("realMsgId")
+                    .or_else(|| d.get("msgId"))
+                    .or_else(|| d.get("lastMsgId")),
+            );
+            let seen_msg_id = (!seen_msg_id.is_empty() && seen_msg_id != "0").then_some(seen_msg_id);
             seen_events.push(SeenEvent {
                 thread_id,
                 uid: from_uid,
                 seen_ts,
+                seen_msg_id,
             });
         }
     }
@@ -12701,10 +13119,22 @@ fn value_as_i64(v: Option<&Value>) -> Option<i64> {
     })
 }
 
-/// Extract partner read-receipt updates from WS status frames (`502`/`522`: `seens`, `groupSeens`,
-/// `delivereds` with `seen != 0`, or `statusMap.seen`).
-pub fn extract_status_seen_events(data_node: &Value, default_is_group: bool) -> Vec<SeenEvent> {
+/// Extract partner read-receipt updates and self-device read-cursor updates from WS status frames
+/// (`502`/`522`: `seens`, `groupSeens`, `statusMap.seen`).
+///
+/// When `self_uin` is present in `groupSeens[].seenUids` (or `seens[].fromUid == self_uin`),
+/// emits a [`crate::unread::ClearUnreadEvent`] so the local unread badge clears immediately when
+/// the user reads the conversation on another device, without falsely marking own outgoing messages
+/// as read by a peer.
+pub fn extract_status_seen_and_self_clear_unreads(
+    data_node: &Value,
+    default_is_group: bool,
+    self_uin: Option<&str>,
+) -> (Vec<SeenEvent>, Vec<crate::unread::ClearUnreadEvent>) {
     let mut out = Vec::new();
+    let mut self_clears = Vec::new();
+    let self_uid_clean = self_uin.map(str::trim).filter(|s| !s.is_empty() && *s != "0");
+
     let seen_arrays = [
         data_node.get("seens"),
         data_node.get("seen"),
@@ -12728,11 +13158,31 @@ pub fn extract_status_seen_events(data_node: &Value, default_is_group: bool) -> 
             } else if is_group && !id_to.is_empty() {
                 canonical_group_id(&id_to)
             } else if !id_to.is_empty() {
-                id_to
+                id_to.clone()
             } else {
                 from_uid.clone()
             };
             if thread_id.is_empty() || thread_id == "0" {
+                continue;
+            }
+            let seen_msg_id = value_as_id_string(
+                item.get("realMsgId")
+                    .or_else(|| item.get("msgId"))
+                    .or_else(|| item.get("lastMsgId")),
+            );
+            let seen_msg_opt =
+                (!seen_msg_id.is_empty() && seen_msg_id != "0").then_some(seen_msg_id);
+            let is_self_read = self_uid_clean.is_some_and(|me| {
+                !from_uid.is_empty() && from_uid == me && thread_id != me
+            });
+            if is_self_read {
+                if let Some(last_msg_id) = seen_msg_opt {
+                    self_clears.push(crate::unread::ClearUnreadEvent {
+                        thread_id,
+                        is_group,
+                        last_msg_id,
+                    });
+                }
                 continue;
             }
             let seen_ts = value_as_i64(
@@ -12745,6 +13195,7 @@ pub fn extract_status_seen_events(data_node: &Value, default_is_group: bool) -> 
                 thread_id,
                 uid: from_uid,
                 seen_ts,
+                seen_msg_id: seen_msg_opt,
             });
         }
     }
@@ -12759,14 +13210,54 @@ pub fn extract_status_seen_events(data_node: &Value, default_is_group: bool) -> 
             continue;
         }
         let thread_id = canonical_group_id(&group_id);
+        let seen_msg_id = value_as_id_string(
+            item.get("realMsgId")
+                .or_else(|| item.get("msgId"))
+                .or_else(|| item.get("lastMsgId")),
+        );
+        let seen_msg_opt = (!seen_msg_id.is_empty() && seen_msg_id != "0").then_some(seen_msg_id);
+        let seen_uids: Vec<String> = item
+            .get("seenUids")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .map(|v| value_as_id_string(Some(v)))
+                    .filter(|s| !s.is_empty() && s != "0")
+                    .collect()
+            })
+            .unwrap_or_default();
+        let self_in_uids = self_uid_clean.is_some_and(|me| seen_uids.iter().any(|u| u == me));
+        if self_in_uids {
+            if let Some(last_msg_id) = seen_msg_opt.clone() {
+                self_clears.push(crate::unread::ClearUnreadEvent {
+                    thread_id: thread_id.clone(),
+                    is_group: true,
+                    last_msg_id,
+                });
+            }
+        }
+        let peer_uid = seen_uids
+            .iter()
+            .find(|u| self_uid_clean.is_none_or(|me| u.as_str() != me))
+            .cloned();
+        if !seen_uids.is_empty() && peer_uid.is_none() {
+            continue;
+        }
         let seen_ts = value_as_i64(item.get("seenTime").or_else(|| item.get("ts"))).unwrap_or(0);
         out.push(SeenEvent {
             thread_id,
-            uid: String::new(),
+            uid: peer_uid.unwrap_or_default(),
             seen_ts,
+            seen_msg_id: seen_msg_opt,
         });
     }
-    out
+    (out, self_clears)
+}
+
+/// Extract partner read-receipt updates from WS status frames (`502`/`522`: `seens`, `groupSeens`,
+/// `delivereds` with `seen != 0`, or `statusMap.seen`).
+pub fn extract_status_seen_events(data_node: &Value, default_is_group: bool) -> Vec<SeenEvent> {
+    extract_status_seen_and_self_clear_unreads(data_node, default_is_group, None).0
 }
 
 /// Send typing indicator signal to recipient or group (`/api/message/typing` or `/api/group/typing`).
@@ -12907,12 +13398,20 @@ pub fn seen_receipt_target_for_thread(
     if clean_tid.is_empty() || clean_tid == "0" {
         return None;
     }
-    let msg = thread.messages.iter().rev().find(|m| {
-        !m.is_outgoing
-            && m.kind != crate::message_model::MessageKind::System
-            && !m.id.is_empty()
-            && m.id.bytes().all(|b| b.is_ascii_digit())
-    })?;
+    let msg = thread
+        .messages
+        .iter()
+        .filter(|m| {
+            !m.is_outgoing
+                && m.kind != crate::message_model::MessageKind::System
+                && !m.id.is_empty()
+                && m.id.bytes().all(|b| b.is_ascii_digit())
+        })
+        .max_by(|a, b| {
+            let a_num = a.id.parse::<u128>().unwrap_or(0);
+            let b_num = b.id.parse::<u128>().unwrap_or(0);
+            a.ts.cmp(&b.ts).then_with(|| a_num.cmp(&b_num))
+        })?;
     let gmi = value_as_id_string(msg.wire_ref.server_id.as_ref());
     let gmi = if gmi.is_empty() {
         msg.id.clone()
@@ -12925,7 +13424,14 @@ pub fn seen_receipt_target_for_thread(
     } else {
         cmi_wire
     };
-    let si_wire = value_as_id_string(msg.wire_ref.sender.as_ref());
+    let si_wire = value_as_id_string(
+        msg.wire_ref
+            .sender
+            .as_ref()
+            .or_else(|| msg.wire_ref.fields.get("uidFrom"))
+            .or_else(|| msg.wire_ref.fields.get("fromUid"))
+            .or_else(|| msg.wire_ref.fields.get("senderId")),
+    );
     let si = if si_wire.is_empty() && !thread.is_group {
         clean_tid.to_string()
     } else {
@@ -13039,12 +13545,22 @@ pub async fn send_seen_v2_target(s: &Session, target: &SeenReceiptTarget) -> Res
         return Ok(json!({"error_code": 0, "data": {}}));
     }
     let (endpoint, api_path, body) = build_seen_v2_request(target, &s.imei);
-    let path_and_q = format!("{api_path}?{}", s.common_params());
+    let path_and_q = format!("{api_path}?{}&nretry=0", s.common_params());
     let params = s.encoded_params(&body)?;
     let resp = s
         .post_endpoint_form(endpoint, &path_and_q, format!("params={params}"))
         .await?;
-    Ok(s.maybe_decrypt(resp, s.session_key_bytes()).await)
+    let dec = s.maybe_decrypt(resp, s.session_key_bytes()).await;
+    if let Some(code) = dec.get("error_code").and_then(Value::as_i64) {
+        if code != 0 {
+            let msg = dec
+                .get("error_message")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            return Err(crate::session::SessionError::new(code, msg).into());
+        }
+    }
+    Ok(dec)
 }
 
 /// Send a "seen" receipt (`cmd 12118` `/api/message/seenv2` or `cmd 12124` `/api/group/seenv2`),

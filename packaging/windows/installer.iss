@@ -1,4 +1,4 @@
-#define MyAppName "ctdozlite"
+#define MyAppName "ZGlass"
 ; Sentinel default: CI injects the real version from Cargo.toml at build time via
 ;   iscc /DMyAppVersion=<version> packaging/windows/installer.iss
 ; A local build without that flag intentionally gets 0.0.0 instead of a stale version.
@@ -8,8 +8,8 @@
 #ifndef MyAppNumericVersion
 #define MyAppNumericVersion MyAppVersion
 #endif
-#define MyAppPublisher "ctdoteam1110"
-#define MyAppURL "https://github.com/ctdoteam1110/ctdozlite"
+#define MyAppPublisher "quanbt4567 (based on ctdozlite)"
+#define MyAppURL "https://github.com/quanbt4567/zglass"
 #define MyAppExeName "ctdozlite.exe"
 
 [Setup]
@@ -36,7 +36,7 @@ SolidCompression=no
 SignedUninstaller=no
 VersionInfoVersion={#MyAppNumericVersion}.0
 VersionInfoCompany={#MyAppPublisher}
-VersionInfoDescription=ctdozlite Native Desktop Client Installer
+VersionInfoDescription=ZGlass Native Desktop Client Installer
 VersionInfoTextVersion={#MyAppVersion}
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppNumericVersion}.0

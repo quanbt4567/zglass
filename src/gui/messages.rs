@@ -1429,6 +1429,9 @@ fn mention_names(msg: &ChatMessage, text: &str) -> Option<Vec<String>> {
         serde_json::Value::String(s) => serde_json::from_str(s).ok()?,
         _ => return None,
     };
+    if list.is_empty() {
+        return None;
+    }
     let utf16: Vec<u16> = text.encode_utf16().collect();
     let num = |v: Option<&serde_json::Value>| {
         v.and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
@@ -1941,7 +1944,199 @@ pub(super) fn render_chat_markdown_block(
     render_chat_markdown_block_opts(ui, raw, text_col, pal, true, true)
 }
 
-/// Bản có toggle: `enabled=false` → plaintext nguyên văn (không parse gì);
+/// Parse plain text (no Markdown) into plain and `@mention` runs so mentions always render blue.
+fn parse_mentions_only_runs(text: &str) -> Vec<InlineMdRun> {
+    let mut runs: Vec<InlineMdRun> = Vec::new();
+    let mut rest = text;
+    let known = MENTION_NAMES.with(|m| m.borrow().clone());
+    while !rest.is_empty() {
+        let Some(pos) = find_next_mention(rest) else {
+            push_plain_run(&mut runs, rest);
+            break;
+        };
+        if pos > 0 {
+            push_plain_run(&mut runs, &rest[..pos]);
+            rest = &rest[pos..];
+            continue;
+        }
+        let after = &rest[1..];
+        let is_all = after.starts_with("All")
+            || after.starts_with("all")
+            || after.starts_with("ALL")
+            || after.starts_with("Tất cả")
+            || after.starts_with("tất cả")
+            || after.starts_with("Tat ca")
+            || after.starts_with("tat ca");
+        if is_all {
+            let all_len = if after.starts_with("Tất cả") || after.starts_with("tất cả") {
+                "Tất cả".len()
+            } else if after.starts_with("Tat ca") || after.starts_with("tat ca") {
+                6
+            } else {
+                3
+            };
+            let next_char = after[all_len..].chars().next();
+            if next_char.is_none_or(|ch| {
+                ch.is_whitespace() || matches!(ch, '.' | ',' | '!' | '?' | ':' | ';')
+            }) {
+                runs.push(InlineMdRun::Mention(rest[..1 + all_len].to_string()));
+                rest = &after[all_len..];
+                continue;
+            }
+        }
+        if let Some(names) = &known {
+            if let Some(name) = names.iter().find(|n| {
+                after.starts_with(n.as_str())
+                    && after[n.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|ch| !ch.is_alphanumeric() && ch != '_')
+            }) {
+                let mention_len = 1 + name.len();
+                runs.push(InlineMdRun::Mention(rest[..mention_len].to_string()));
+                rest = &rest[mention_len..];
+                continue;
+            }
+        }
+        let max_words = if known.is_some() { 0 } else { 5 };
+        let mut end_idx = 0;
+        let mut word_count = 0;
+        let mut prev_is_space = false;
+        for (idx, ch) in after.char_indices() {
+            if ch == '\n'
+                || ch == '\r'
+                || matches!(
+                    ch,
+                    ',' | '.'
+                        | '!'
+                        | '?'
+                        | ':'
+                        | ';'
+                        | '('
+                        | ')'
+                        | '['
+                        | ']'
+                        | '"'
+                        | '\''
+                        | '`'
+                        | '<'
+                        | '>'
+                )
+            {
+                break;
+            }
+            if ch.is_whitespace() {
+                word_count += 1;
+                if word_count >= max_words || prev_is_space {
+                    break;
+                }
+                prev_is_space = true;
+            } else {
+                if prev_is_space && !ch.is_uppercase() {
+                    break;
+                }
+                prev_is_space = false;
+            }
+            end_idx = idx + ch.len_utf8();
+        }
+        let candidate_name = after[..end_idx].trim_end();
+        if max_words > 0
+            && !candidate_name.is_empty()
+            && candidate_name.chars().next().is_some_and(char::is_alphanumeric)
+        {
+            let mention_len = 1 + candidate_name.len();
+            runs.push(InlineMdRun::Mention(rest[..mention_len].to_string()));
+            rest = &rest[mention_len..];
+            continue;
+        }
+        push_plain_run(&mut runs, "@");
+        rest = after;
+    }
+    runs
+}
+
+/// Build an exact-byte `LayoutJob` for the composer `TextEdit` that colors active `@mentions` blue.
+pub(super) fn build_composer_mention_layout_job(
+    text: &str,
+    base_size: f32,
+    base_color: Color32,
+    mention_color: Color32,
+    known_names: &[String],
+    wrap_width: f32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = wrap_width;
+    let plain_fmt = egui::TextFormat {
+        font_id: FontId::proportional(base_size),
+        color: base_color,
+        ..Default::default()
+    };
+    let mention_fmt = egui::TextFormat {
+        font_id: FontId::proportional(base_size),
+        color: mention_color,
+        ..Default::default()
+    };
+    if !text.contains('@') {
+        job.append(text, 0.0, plain_fmt);
+        return job;
+    }
+    let mut sorted_names: Vec<&str> = known_names
+        .iter()
+        .map(|s| s.trim().trim_start_matches('@').trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    sorted_names.sort_by(|a, b| b.len().cmp(&a.len()));
+    sorted_names.dedup();
+
+    let mut rest = text;
+    while !rest.is_empty() {
+        let Some(pos) = find_next_mention(rest) else {
+            job.append(rest, 0.0, plain_fmt.clone());
+            break;
+        };
+        if pos > 0 {
+            job.append(&rest[..pos], 0.0, plain_fmt.clone());
+            rest = &rest[pos..];
+            continue;
+        }
+        let after = &rest[1..];
+        let mut matched_len: Option<usize> = None;
+        for &all_label in &["Tất cả", "tất cả", "Tat ca", "tat ca", "All", "all", "ALL"] {
+            if after.starts_with(all_label)
+                && after[all_label.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|ch| !ch.is_alphanumeric() && ch != '_')
+            {
+                matched_len = Some(1 + all_label.len());
+                break;
+            }
+        }
+        if matched_len.is_none() {
+            for name in &sorted_names {
+                if after.starts_with(name)
+                    && after[name.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|ch| !ch.is_alphanumeric() && ch != '_')
+                {
+                    matched_len = Some(1 + name.len());
+                    break;
+                }
+            }
+        }
+        if let Some(mlen) = matched_len {
+            job.append(&rest[..mlen], 0.0, mention_fmt.clone());
+            rest = &rest[mlen..];
+        } else {
+            job.append("@", 0.0, plain_fmt.clone());
+            rest = after;
+        }
+    }
+    job
+}
+
+/// Bản có toggle: `enabled=false` → plaintext nguyên văn (nhưng vẫn highlight `@mention` màu xanh);
 /// `zalo_bold` điều khiển `*đậm*` kiểu Zalo (xem consume_zalo_bold).
 pub(super) fn render_chat_markdown_block_opts(
     ui: &mut egui::Ui,
@@ -1952,8 +2147,70 @@ pub(super) fn render_chat_markdown_block_opts(
     zalo_bold: bool,
 ) -> Option<String> {
     if !enabled {
-        ui.add(egui::Label::new(RichText::new(raw).size(14.0).color(text_col)).wrap());
-        return None;
+        let mut clicked_mention: Option<String> = None;
+        for line in raw.split('\n') {
+            let line = line.trim_end_matches('\r');
+            if line.is_empty() {
+                ui.label(RichText::new(" ").size(14.0));
+                continue;
+            }
+            let runs = parse_mentions_only_runs(line);
+            let has_clickable = runs
+                .iter()
+                .any(|r| matches!(r, InlineMdRun::Mention(s) if !is_all_mention(s)));
+            if !has_clickable {
+                let mut job = egui::text::LayoutJob::default();
+                for run in &runs {
+                    append_md_run_to_job(&mut job, run, 14.0, text_col, pal);
+                }
+                ui.add(egui::Label::new(job).wrap());
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let mut chunk = egui::text::LayoutJob::default();
+                    for run in &runs {
+                        if let InlineMdRun::Mention(s) = run {
+                            if !is_all_mention(s) {
+                                if !chunk.is_empty() {
+                                    ui.add(egui::Label::new(std::mem::take(&mut chunk)).wrap());
+                                }
+                                let clean = s.trim_start_matches('@').to_string();
+                                let mut m_job = egui::text::LayoutJob::default();
+                                append_md_run_to_job(
+                                    &mut m_job,
+                                    &InlineMdRun::Mention(s.clone()),
+                                    14.0,
+                                    text_col,
+                                    pal,
+                                );
+                                let resp = ui.add(egui::Label::new(m_job).sense(Sense::click()));
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        resp.rect.expand2(Vec2::new(2.0, 1.0)),
+                                        Rounding::same(4.0),
+                                        pal.primary.linear_multiply(0.10),
+                                    );
+                                }
+                                if resp
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text(format!("Xem thông tin {clean}"))
+                                    .clicked()
+                                    && clicked_mention.is_none()
+                                {
+                                    clicked_mention = Some(clean);
+                                }
+                                continue;
+                            }
+                        }
+                        append_md_run_to_job(&mut chunk, run, 14.0, text_col, pal);
+                    }
+                    if !chunk.is_empty() {
+                        ui.add(egui::Label::new(chunk).wrap());
+                    }
+                });
+            }
+        }
+        return clicked_mention;
     }
     let mut clicked_mention: Option<String> = None;
     for block in split_md_blocks(raw) {
@@ -2892,10 +3149,17 @@ pub(super) fn render_message_body(
             }
             if let Some(cap) = extract_photo_user_caption(msg) {
                 ui.add_space(5.0);
-                let cap = crate::chat::text_emoticons_to_emoji(cap);
-                if let Some(name) =
-                    render_chat_markdown_block_opts(ui, &cap, text_col, pal, md.enabled, md.zalo_bold)
-                {
+                let cap_shown = crate::chat::text_emoticons_to_emoji(cap);
+                if let Some(name) = with_mention_names(msg, cap, || {
+                    render_chat_markdown_block_opts(
+                        ui,
+                        &cap_shown,
+                        text_col,
+                        pal,
+                        md.enabled,
+                        md.zalo_bold,
+                    )
+                }) {
                     if body_action.is_none() {
                         body_action = Some(BubbleAction::OpenMentionProfile { name });
                     }
@@ -3111,10 +3375,17 @@ pub(super) fn render_message_body(
     }
 
     if !caption.is_empty() && caption != url {
-        let caption = crate::chat::text_emoticons_to_emoji(&caption);
-        if let Some(name) =
-            render_chat_markdown_block_opts(ui, &caption, text_col, pal, md.enabled, md.zalo_bold)
-        {
+        let caption_shown = crate::chat::text_emoticons_to_emoji(&caption);
+        if let Some(name) = with_mention_names(msg, &caption, || {
+            render_chat_markdown_block_opts(
+                ui,
+                &caption_shown,
+                text_col,
+                pal,
+                md.enabled,
+                md.zalo_bold,
+            )
+        }) {
             if body_action.is_none() {
                 body_action = Some(BubbleAction::OpenMentionProfile { name });
             }

@@ -933,10 +933,6 @@ pub enum GuiEvent {
     VoicePlaybackStarted {
         handle: crate::audio::VoicePlaybackHandle,
     },
-    VoicePlaybackFallback {
-        msg_id: String,
-        notice: String,
-    },
     VoicePlaybackFailed {
         msg_id: String,
         error: String,
@@ -1063,6 +1059,16 @@ pub enum GuiEvent {
     },
     TypingEventsReceived(Vec<crate::chat::TypingEvent>),
     SeenEventsReceived(Vec<crate::chat::SeenEvent>),
+    SeenReceiptFailed {
+        thread_id: String,
+        gmi: String,
+    },
+    ApplyMessageMentions {
+        thread_id: String,
+        client_message_id: String,
+        msg_id: String,
+        mentions: Vec<crate::chat::OutgoingMention>,
+    },
     ReadPointsSynced {
         account: String,
         epoch: u64,
@@ -1647,7 +1653,7 @@ pub fn is_newer_semver(remote: &str, current: &str) -> bool {
     crate::updater::is_newer_semver(remote, current)
 }
 
-/// Query GitHub Releases API (`/repos/ctdoteam1110/ctdozlite/releases/latest`) for updates.
+/// Query GitHub Releases API (`/repos/quanbt4567/zglass/releases/latest`) for updates.
 pub async fn check_github_release_cli() -> Result<UpdateCheckResult, String> {
     worker::fetch_github_latest_release(AppSettings::read_receive_beta_from_disk()).await
 }
@@ -2729,6 +2735,9 @@ pub struct ZaloGuiApp {
     input_message: String,
     status_msg: String,
     pub(crate) voice_recorder: Option<crate::audio::VoiceRecorder>,
+    pub(crate) mic_monitor: Option<crate::audio::MicLevelMonitor>,
+    pub(crate) mic_monitor_error: Option<String>,
+    pub(crate) mic_monitor_failed_device: Option<String>,
     pub(crate) voice_player: Option<crate::audio::VoicePlaybackHandle>,
     pub(crate) voice_loading_msg_id: Option<String>,
 
@@ -2827,6 +2836,7 @@ pub struct ZaloGuiApp {
     composer_sticker_selected: Option<usize>,
     composer_mention_selected: usize,
     dismissed_mention_suggest_for: String,
+    composer_mentions: Vec<(String, String)>,
     composer_focus_pending: bool,
     /// Composer attachment queue (paste, drop, pickers, screenshots), capped at
     /// [`attachments::MAX_PENDING_ATTACHMENTS`].
@@ -3258,6 +3268,9 @@ impl ZaloGuiApp {
             search_query: String::new(),
             input_message: String::new(),
             voice_recorder: None,
+            mic_monitor: None,
+            mic_monitor_error: None,
+            mic_monitor_failed_device: None,
             voice_player: None,
             voice_loading_msg_id: None,
             replying_to: None,
@@ -3348,6 +3361,7 @@ impl ZaloGuiApp {
             composer_sticker_selected: None,
             composer_mention_selected: 0,
             dismissed_mention_suggest_for: String::new(),
+            composer_mentions: Vec::new(),
             composer_focus_pending: false,
             pending_attachments: Vec::new(),
             unread_counts: HashMap::new(),
@@ -4195,6 +4209,7 @@ impl ZaloGuiApp {
         } else {
             false
         };
+        self.stop_mic_monitor();
         self.active_call = Some(ActiveCallOverlay::new(
             partner_id.clone(),
             partner_name.clone(),
@@ -4566,6 +4581,7 @@ impl ZaloGuiApp {
             self.input_message = em.draft;
         }
         self.save_current_draft();
+        self.composer_mentions.clear();
         self.selected_thread_index = new_index;
         self.load_draft_for(&new_tid);
         self.filter_starred_only = false;
@@ -5207,6 +5223,7 @@ impl ZaloGuiApp {
         self.notified_msg_ids.clear();
         self.last_sent_seen.clear();
         self.voice_recorder = None;
+        self.stop_mic_monitor();
         self.voice_player = None;
         self.voice_loading_msg_id = None;
         if let Ok(mut watch) = VANISH_THREADS.lock() {
@@ -5302,22 +5319,34 @@ impl ZaloGuiApp {
         if !self.effective_window_focused(ctx) {
             return;
         }
-        let Some((tid, hidden)) = self
+        let Some((tid, is_group, hidden)) = self
             .threads
             .get(self.selected_thread_index)
-            .map(|t| (t.id.clone(), t.presentation.hidden))
+            .map(|t| (t.id.clone(), t.is_group, t.presentation.hidden))
         else {
             return;
         };
         if self.is_thread_hidden_locked(&tid, hidden) {
             return;
         }
+        self.maybe_send_seen_receipt(self.selected_thread_index);
         let Some(t) = self.threads.get_mut(self.selected_thread_index) else {
             return;
         };
         let had_unread = self.unread_counts.remove(&tid).is_some();
         let had_react = self.reaction_unread_counts.remove(&tid).is_some();
-        if !had_unread && !had_react {
+        let was_marked_unread = t.unread.marked_unread;
+        if was_marked_unread {
+            t.unread.marked_unread = false;
+            if let Some(tx) = WORKER_TX.get() {
+                let _ = tx.send(WorkerCmd::MarkThreadUnread {
+                    thread_id: tid.clone(),
+                    is_group,
+                    unread: false,
+                });
+            }
+        }
+        if !had_unread && !had_react && !was_marked_unread {
             return;
         }
         for m in &t.messages {
@@ -5334,7 +5363,6 @@ impl ZaloGuiApp {
                 }
             });
         }
-        self.maybe_send_seen_receipt(self.selected_thread_index);
         let total_unread: usize = self.unread_counts.values().sum();
         let title = if total_unread > 0 {
             format!("({total_unread}) ctdozlite")
@@ -5762,6 +5790,7 @@ impl ZaloGuiApp {
                         self.notified_msg_ids.clear();
                         self.last_sent_seen.clear();
                         self.voice_recorder = None;
+                        self.stop_mic_monitor();
                         self.voice_player = None;
                         self.voice_loading_msg_id = None;
                         self.history_reached_start.clear();
@@ -5982,7 +6011,45 @@ impl ZaloGuiApp {
                                 {
                                     nt.vanish = None;
                                 }
+                                let prev_last_seen_id = existing.unread.last_seen_id.clone();
                                 crate::chat::merge_thread_into(existing, nt, true);
+                                if existing.unread.last_seen_id != prev_last_seen_id {
+                                    if let Some(ref synced_seen) = existing.unread.last_seen_id {
+                                        let remaining = existing
+                                            .messages
+                                            .iter()
+                                            .filter(|m| {
+                                                !m.is_outgoing
+                                                    && m.kind
+                                                        != crate::message_model::MessageKind::System
+                                                    && m.unread_policy.counts_unread()
+                                                    && crate::unread::compare_ids(
+                                                        &m.id,
+                                                        synced_seen,
+                                                    ) == Some(std::cmp::Ordering::Greater)
+                                            })
+                                            .count();
+                                        if remaining == 0 {
+                                            if self.unread_counts.remove(&existing.id).is_some() {
+                                                unread_changed = true;
+                                            }
+                                            if self
+                                                .incoming_popup
+                                                .as_ref()
+                                                .is_some_and(|p| p.thread_id == existing.id)
+                                            {
+                                                self.incoming_popup = None;
+                                            }
+                                        } else {
+                                            let prev_cnt = self
+                                                .unread_counts
+                                                .insert(existing.id.clone(), remaining);
+                                            if prev_cnt != Some(remaining) {
+                                                unread_changed = true;
+                                            }
+                                        }
+                                    }
+                                }
                                 if let Some(edge) = history_window_edge {
                                     crate::history_sync::trim_below_window(
                                         &mut existing.messages,
@@ -6184,7 +6251,45 @@ impl ZaloGuiApp {
                                 {
                                     nt.vanish = None;
                                 }
+                                let prev_last_seen_id = existing.unread.last_seen_id.clone();
                                 crate::chat::merge_thread_into(existing, nt, true);
+                                if existing.unread.last_seen_id != prev_last_seen_id {
+                                    if let Some(ref synced_seen) = existing.unread.last_seen_id {
+                                        let remaining = existing
+                                            .messages
+                                            .iter()
+                                            .filter(|m| {
+                                                !m.is_outgoing
+                                                    && m.kind
+                                                        != crate::message_model::MessageKind::System
+                                                    && m.unread_policy.counts_unread()
+                                                    && crate::unread::compare_ids(
+                                                        &m.id,
+                                                        synced_seen,
+                                                    ) == Some(std::cmp::Ordering::Greater)
+                                            })
+                                            .count();
+                                        if remaining == 0 {
+                                            if self.unread_counts.remove(&existing.id).is_some() {
+                                                unread_changed = true;
+                                            }
+                                            if self
+                                                .incoming_popup
+                                                .as_ref()
+                                                .is_some_and(|p| p.thread_id == existing.id)
+                                            {
+                                                self.incoming_popup = None;
+                                            }
+                                        } else {
+                                            let prev_cnt = self
+                                                .unread_counts
+                                                .insert(existing.id.clone(), remaining);
+                                            if prev_cnt != Some(remaining) {
+                                                unread_changed = true;
+                                            }
+                                        }
+                                    }
+                                }
                                 if let Some(until) = settings_muted_until {
                                     existing.presentation.muted = true;
                                     existing.unread.muted = true;
@@ -6461,6 +6566,7 @@ impl ZaloGuiApp {
                     self.notified_msg_ids.clear();
                     self.last_sent_seen.clear();
                     self.voice_recorder = None;
+                    self.stop_mic_monitor();
                     self.voice_player = None;
                     self.voice_loading_msg_id = None;
                     self.history_reached_start.clear();
@@ -6563,6 +6669,7 @@ impl ZaloGuiApp {
                     self.notified_msg_ids.clear();
                     self.last_sent_seen.clear();
                     self.voice_recorder = None;
+                    self.stop_mic_monitor();
                     self.voice_player = None;
                     self.voice_loading_msg_id = None;
                     self.unread_counts = unread_counts_from_read_points(&threads);
@@ -7295,11 +7402,13 @@ impl ZaloGuiApp {
                     ctx.request_repaint();
                 }
                 GuiEvent::SeenEventsReceived(evs) => {
+                    let mut any_marked_read = false;
                     for ev in evs {
+                        let ev_canon = crate::chat::canonical_group_id(&ev.thread_id);
                         if let Some(t) = self.threads.iter_mut().find(|t| {
                             t.id == ev.thread_id
                                 || (t.is_group
-                                    && crate::chat::canonical_group_id(&t.id) == ev.thread_id)
+                                    && crate::chat::canonical_group_id(&t.id) == ev_canon)
                         }) {
                             let seen_ms = if ev.seen_ts >= 1_000_000_000_000 {
                                 ev.seen_ts
@@ -7307,8 +7416,57 @@ impl ZaloGuiApp {
                                 ev.seen_ts.saturating_mul(1000)
                             };
                             for m in t.messages.iter_mut().filter(|m| m.is_outgoing) {
-                                if ev.seen_ts == 0 || m.ts <= seen_ms.saturating_add(5000) {
+                                let matched = if let Some(ref seen_mid) = ev.seen_msg_id {
+                                    if !m.id.is_empty()
+                                        && m.id.bytes().all(|b| b.is_ascii_digit())
+                                    {
+                                        crate::unread::compare_ids(&m.id, seen_mid)
+                                            != Some(std::cmp::Ordering::Greater)
+                                    } else {
+                                        ev.seen_ts == 0 || m.ts <= seen_ms.saturating_add(5000)
+                                    }
+                                } else {
+                                    ev.seen_ts == 0 || m.ts <= seen_ms.saturating_add(5000)
+                                };
+                                if matched
+                                    && m.delivery != crate::message_model::DeliveryState::Read
+                                {
                                     m.delivery = crate::message_model::DeliveryState::Read;
+                                    any_marked_read = true;
+                                }
+                            }
+                        }
+                    }
+                    if any_marked_read {
+                        self.persist_threads_async();
+                    }
+                    ctx.request_repaint();
+                }
+                GuiEvent::SeenReceiptFailed { thread_id, gmi } => {
+                    if self
+                        .last_sent_seen
+                        .get(&thread_id)
+                        .is_some_and(|prev| prev == &gmi)
+                    {
+                        self.last_sent_seen.remove(&thread_id);
+                    }
+                }
+                GuiEvent::ApplyMessageMentions {
+                    thread_id,
+                    client_message_id,
+                    msg_id,
+                    mentions,
+                } => {
+                    if !mentions.is_empty() {
+                        if let Ok(val) = serde_json::to_value(&mentions) {
+                            if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread_id) {
+                                if let Some(m) = t.messages.iter_mut().rev().find(|m| {
+                                    (!msg_id.is_empty() && m.id == msg_id)
+                                        || (!client_message_id.is_empty()
+                                            && m.client_message_id == client_message_id)
+                                }) {
+                                    m.wire_ref.fields.insert("mentions".into(), val);
+                                    self.persist_threads_async();
                                 }
                             }
                         }
@@ -7455,12 +7613,6 @@ impl ZaloGuiApp {
                     }
                     self.voice_player = Some(handle);
                     ctx.request_repaint();
-                }
-                GuiEvent::VoicePlaybackFallback { msg_id, notice } => {
-                    if self.voice_loading_msg_id.as_deref() == Some(msg_id.as_str()) {
-                        self.voice_loading_msg_id = None;
-                    }
-                    self.show_toast(notice);
                 }
                 GuiEvent::VoicePlaybackFailed { msg_id, error } => {
                     if self.voice_loading_msg_id.as_deref() == Some(msg_id.as_str()) {
@@ -7835,6 +7987,7 @@ impl ZaloGuiApp {
                     } else {
                         false
                     };
+                    self.stop_mic_monitor();
                     self.active_call = Some(ActiveCallOverlay::new(
                         caller_id,
                         resolved_name,
@@ -8407,7 +8560,38 @@ impl ZaloGuiApp {
                             nt.presentation.pinned = is_pinned;
                             if let Some(existing) = self.threads.iter_mut().find(|t| t.id == nt.id)
                             {
+                                let prev_last_seen_id = existing.unread.last_seen_id.clone();
                                 crate::chat::merge_thread_into(existing, nt, true);
+                                if existing.unread.last_seen_id != prev_last_seen_id {
+                                    if let Some(ref synced_seen) = existing.unread.last_seen_id {
+                                        let remaining = existing
+                                            .messages
+                                            .iter()
+                                            .filter(|m| {
+                                                !m.is_outgoing
+                                                    && m.kind
+                                                        != crate::message_model::MessageKind::System
+                                                    && m.unread_policy.counts_unread()
+                                                    && crate::unread::compare_ids(
+                                                        &m.id,
+                                                        synced_seen,
+                                                    ) == Some(std::cmp::Ordering::Greater)
+                                            })
+                                            .count();
+                                        if remaining == 0 {
+                                            self.unread_counts.remove(&existing.id);
+                                            if self
+                                                .incoming_popup
+                                                .as_ref()
+                                                .is_some_and(|p| p.thread_id == existing.id)
+                                            {
+                                                self.incoming_popup = None;
+                                            }
+                                        } else {
+                                            self.unread_counts.insert(existing.id.clone(), remaining);
+                                        }
+                                    }
+                                }
                                 existing.presentation.pinned =
                                     crate::chat::is_pinned_in_list(
                                         &existing.id,

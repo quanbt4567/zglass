@@ -200,43 +200,117 @@ fn entry_is_group(entry: &Value, default_is_group: bool) -> bool {
     })
 }
 
-/// Extract read-cursor updates from `clearUnreads` / `clearUnreadInfo` / `statusMap.clearUnreads`,
-/// or a direct `504`/`524` payload object/array containing `idTo`/`grid` and `lastMsgId`.
+/// Extract read-cursor updates from `clearUnreads` / `groupClearUnreads` / `clearUnreadInfo` /
+/// `statusMap.clearUnreads` / `controls` (`act_type: "clear_unread"`), or a direct `504`/`524`
+/// payload object/array containing `idTo`/`grid` and `lastMsgId`.
 ///
 /// Original desktop consumer ignores subchat cursors (`type=2`, `sct=1/2/3`).
 pub fn extract_clear_unreads_with_default(
     data: &Value,
     default_is_group: bool,
 ) -> Vec<ClearUnreadEvent> {
-    let mut items: Vec<&Value> = Vec::new();
-    if let Some(arr) = data
-        .get("clearUnreads")
-        .or_else(|| data.get("clearUnreadInfo"))
-        .or_else(|| data.get("statusMap").and_then(|v| v.get("clearUnreads")))
-        .and_then(Value::as_array)
-    {
-        items.extend(arr.iter());
-    } else if let Some(arr) = data.as_array() {
-        items.extend(arr.iter());
-    } else if data.is_object() && data.get("lastMsgId").is_some() {
-        items.push(data);
+    let mut items: Vec<(Value, bool)> = Vec::new();
+    let mut found_bucket = false;
+    for (arr_opt, forced_group) in [
+        (data.get("clearUnreads"), default_is_group),
+        (data.get("groupClearUnreads"), true),
+        (data.get("clearUnreadInfo"), default_is_group),
+        (
+            data.get("statusMap").and_then(|v| v.get("clearUnreads")),
+            default_is_group,
+        ),
+        (
+            data.get("statusMap")
+                .and_then(|v| v.get("groupClearUnreads")),
+            true,
+        ),
+    ] {
+        if let Some(arr) = arr_opt.and_then(Value::as_array) {
+            for item in arr {
+                items.push((item.clone(), forced_group));
+            }
+            found_bucket = true;
+        }
+    }
+    if let Some(controls) = data.get("controls").and_then(Value::as_array) {
+        for ctrl in controls {
+            let content = ctrl.get("content").unwrap_or(ctrl);
+            let act_type = content
+                .get("act_type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let act = content
+                .get("act")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !matches!(
+                act_type,
+                "clear_unread" | "clear_unreads" | "clearUnread" | "clearUnreads"
+            ) && !matches!(
+                act,
+                "clear_unread" | "clear_unreads" | "clearUnread" | "clearUnreads"
+            ) {
+                continue;
+            }
+            let raw_data = content.get("data").unwrap_or(content);
+            let inner = if let Some(s) = raw_data.as_str() {
+                serde_json::from_str::<Value>(s).unwrap_or(Value::Null)
+            } else {
+                raw_data.clone()
+            };
+            if let Some(arr) = inner.get("clearUnreads").and_then(Value::as_array) {
+                for item in arr {
+                    items.push((item.clone(), default_is_group));
+                }
+            } else if let Some(arr) = inner.as_array() {
+                for item in arr {
+                    items.push((item.clone(), default_is_group));
+                }
+            } else if inner.is_object() {
+                items.push((inner, default_is_group));
+            }
+            found_bucket = true;
+        }
+    }
+    if !found_bucket {
+        if let Some(arr) = data.as_array() {
+            for item in arr {
+                items.push((item.clone(), default_is_group));
+            }
+        } else if data.is_object()
+            && (data.get("lastMsgId").is_some()
+                || data.get("lastSeenMsgId").is_some())
+        {
+            items.push((data.clone(), default_is_group));
+        }
     }
 
     let mut out = Vec::new();
-    for entry in items {
+    for (entry, bucket_group) in items {
         if entry.get("type").and_then(Value::as_i64) == Some(2) && entry.get("sct").is_some() {
             continue;
         }
-        let Some(id) = string(entry, "idTo").or_else(|| string(entry, "grid")) else {
+        let has_group_key =
+            entry.get("grid").is_some() || entry.get("groupId").is_some();
+        let Some(id) = string(&entry, "idTo")
+            .or_else(|| string(&entry, "grid"))
+            .or_else(|| string(&entry, "groupId"))
+            .or_else(|| string(&entry, "threadId"))
+            .or_else(|| string(&entry, "userId"))
+        else {
             continue;
         };
-        let Some(point) = string(entry, "lastMsgId") else {
+        let Some(point) = string(&entry, "lastMsgId")
+            .or_else(|| string(&entry, "lastSeenMsgId"))
+            .or_else(|| string(&entry, "realMsgId"))
+            .or_else(|| string(&entry, "msgId"))
+        else {
             continue;
         };
         if numeric_id(&point).is_none_or(|id| id == "0") || id.is_empty() || id == "0" {
             continue;
         }
-        let group = entry_is_group(entry, default_is_group);
+        let group = entry_is_group(&entry, bucket_group || has_group_key);
         let thread_id = if group {
             let cid = crate::chat::canonical_group_id(&id);
             if cid.is_empty() {

@@ -5,6 +5,24 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
+### Tính năng mới & Cải tiến
+
+- **Tag tên (`@mention`) chuẩn Zalo gốc:** Gửi đầy đủ metadata `mentionInfo` qua `/api/group/mention`, `/api/group/quote`, `/api/group/sendlink`, tô xanh ngay trong ô soạn tin nhắn lẫn khung chat (kể cả khi tắt Markdown hoặc đính kèm ảnh/link) và lưu giữ nguyên trong SQLite.
+- **Phát tin nhắn thoại trực tiếp ngay trong ứng dụng:** Tích hợp bộ giải mã âm thanh pure-Rust `symphonia` (AAC/MP3/M4A/OGG/WAV/FLAC) không phụ thuộc `ffmpeg`, loại bỏ hoàn toàn việc mở trình phát ngoài hệ thống.
+- **Thu âm & kiểm tra Micro trực tiếp trong Cài đặt:**
+  - Tự động mở luồng kiểm tra tín hiệu mic theo thời gian thực ngay trong **Cài đặt chung → Âm thanh & Video cuộc gọi**, hiển thị thang đo dB (`-50..0 dBFS`) có giữ đỉnh mượt và thông báo lỗi rõ ràng nếu thiếu quyền Micro.
+  - Mở rộng `Âm lượng thu âm` lên `0% – 400%` (`+12 dB`) kèm soft-knee limiter chống vỡ tiếng.
+  - Tự động xử lý mic USB 1 kênh / ngược pha (`downmix_mic_interleaved`), hỗ trợ mọi định dạng mẫu `cpal` cho cả ghi âm lẫn cuộc gọi, và tự động chuẩn hóa âm lượng voice (`normalize_voice_pcm`) trước khi gửi.
+- **Tự động cập nhật (Auto-Update) cho ZGlass:** Trỏ nguồn phát hành chính thức sang `quanbt4567/zglass` kèm kiểm tra SHA-256.
+
+### Sửa lỗi
+
+- **Đồng bộ trạng thái Đã xem 2 chiều (Điện thoại ↔ PC):** Chuẩn hóa gửi `seenv2` (có thử lại khi lỗi, đồng bộ công tắc ẩn/hiện trạng thái đã xem) và cập nhật `read_points` / xóa số tin chưa đọc ngay khi đã đọc trên thiết bị còn lại.
+- **Gửi tin nhắn thoại trên Windows không cần `ffmpeg`:** Bổ sung nhánh tải lên qua `asyncfile/upload` → chờ `file_done` → chuyển tiếp `msgType=3` ổn định cho cả chat 1-1 và nhóm.
+- **Ghi âm tin nhắn thoại tuân thủ đúng Micro & âm lượng đã chọn trong Cài đặt** thay vì luôn mở thiết bị mặc định của hệ điều hành.
+
 ## [0.1.9-beta.2] - 2026-12-16
 
 > **Bản thử nghiệm (Pre-release / Beta 2):** Bổ sung tính năng tin nhắn thoại native hoàn chỉnh (`#285`), khắc phục loạt lỗi Windows (`#301`–`#304`), sửa cuộn zoom ảnh (`#282`) và tiếp nối giao diện Cài đặt / Nhãn dán nổi từ `v0.1.9-beta`. Bản này **không tự động nhắc cập nhật** cho người dùng kênh ổn định (`0.1.8`).

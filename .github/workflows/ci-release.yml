@@ -161,7 +161,7 @@ jobs:
           Release:        1
           Summary:        Native Zalo Desktop Client written in Rust
           License:        MIT OR Apache-2.0
-          URL:            https://github.com/ctdoteam1110/ctdozlite
+          URL:            https://github.com/quanbt4567/zglass
           BuildArch:      x86_64
           AutoReqProv:    no
           Requires:       alsa-lib, libX11, libxcb, libxkbcommon
@@ -472,7 +472,7 @@ jobs:
 
           ver = os.environ["VERSION"]
           tag = os.environ["TAG_NAME"]
-          repo = "https://github.com/ctdoteam1110/ctdozlite"
+          repo = "https://github.com/quanbt4567/zglass"
           assets = []
           for line in Path("SHA256SUMS.txt").read_text().splitlines():
               parts = line.strip().split(None, 1)
@@ -506,7 +506,7 @@ jobs:
         run: |
           set -euo pipefail
           {
-            printf '%s\n\n' 'Xem [hướng dẫn cài đặt](https://github.com/ctdoteam1110/ctdozlite/blob/main/docs/CAI_DAT.md) và [tính năng & giới hạn](https://github.com/ctdoteam1110/ctdozlite/blob/main/docs/TINH_NANG.md).'
+            printf '%s\n\n' 'Xem [hướng dẫn cài đặt](https://github.com/quanbt4567/zglass/blob/main/docs/CAI_DAT.md) và [tính năng & giới hạn](https://github.com/quanbt4567/zglass/blob/main/docs/TINH_NANG.md).'
             awk -v version="$VERSION" '
               index($0, "## [" version "] - ") == 1 { found = 1; next }
               found && /^## / { exit }
@@ -518,7 +518,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag_name }}
-          name: ctdozlite ${{ needs.prepare.outputs.tag_name }}
+          name: ZGlass ${{ needs.prepare.outputs.tag_name }}
           prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
           make_latest: ${{ needs.prepare.outputs.is_prerelease == 'true' && 'false' || 'true' }}
           files: release_assets/*
