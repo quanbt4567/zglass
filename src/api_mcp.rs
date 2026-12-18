@@ -1203,6 +1203,18 @@ pub async fn read_http_request<R: AsyncReadExt + Unpin>(
     }
 }
 
+/// Constant-time byte slice equality to avoid local Bearer token timing side-channels.
+fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    let max_len = a.len().max(b.len());
+    let mut diff: u8 = if a.len() == b.len() { 0 } else { 1 };
+    for i in 0..max_len {
+        let ba = a.get(i).copied().unwrap_or(0);
+        let bb = b.get(i).copied().unwrap_or(0);
+        diff |= std::hint::black_box(ba ^ bb);
+    }
+    std::hint::black_box(diff) == 0
+}
+
 /// Spawn the local HTTP REST & MCP server on `127.0.0.1:<port>`.
 pub async fn run_local_http_server(
     session: Arc<Mutex<Session>>,
@@ -1246,10 +1258,28 @@ pub async fn run_local_http_server(
             let method = parts.next().unwrap_or("GET");
             let path = parts.next().unwrap_or("/");
 
+            let has_browser_origin = head.lines().any(|line| {
+                line.split_once(':')
+                    .is_some_and(|(name, value)| name.eq_ignore_ascii_case("origin") && !value.trim().is_empty())
+            });
+            if has_browser_origin || method.eq_ignore_ascii_case("OPTIONS") {
+                let body_str = json!({ "ok": false, "error": "Forbidden: cross-origin browser requests are disabled" }).to_string();
+                let resp = format!(
+                    "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body_str.len(),
+                    body_str
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                return;
+            }
+
             let authorized = head.lines().any(|line| {
                 line.split_once(':').is_some_and(|(name, value)| {
                     name.eq_ignore_ascii_case("authorization")
-                        && value.trim().strip_prefix("Bearer ") == Some(tok.as_str())
+                        && value
+                            .trim()
+                            .strip_prefix("Bearer ")
+                            .is_some_and(|provided| constant_time_eq_bytes(provided.as_bytes(), tok.as_bytes()))
                 })
             });
             if !authorized {

@@ -1,10 +1,10 @@
-# ctdozlite
+# ZGlass
 
 **[Tiếng Việt](../../README.md)** · **[English](README_EN.md)** · **[한국어](README_KO.md)** · **[日本語](README_JA.md)** · **[简体中文](README_ZH.md)**
 
-纯 **Rust**（`eframe`/`egui` + `ratatui`）编写的超轻量 Zalo 桌面客户端，直接连接 Zalo Web/PC API 与 WebSocket —— **无 Electron、无 Chromium、无 Node.js**。
+纯 **Rust**（`eframe`/`egui` + `ratatui`）编写的 Liquid Glass 液态玻璃界面超轻量 Zalo 桌面客户端，内置全局 AI 助手，直接连接 Zalo Web/PC API 与 WebSocket —— **无 Electron、无 Chromium、无 Node.js**。
 
-- **快捷入口：** [项目官网](https://ctdozlite.ctdo.net/) · [GitHub Releases](https://github.com/ctdoteam1110/ctdozlite/releases) · [安装指南](../CAI_DAT.md)
+- **快捷入口：** [项目官网](https://zglass-web.vercel.app/) · [GitHub Releases](https://github.com/quanbt4567/zglass/releases) · [安装指南](../CAI_DAT.md)
 - **提交 Issue 前请查阅：** [功能与限制](../TINH_NANG.md) · [已知问题](../DA_BIET.md) · [故障排除](../KHAC_PHUC_SU_CO.md)
 
 ![重要声明 —— 免责条款与知识产权说明](../assets/warning-zh.svg)
@@ -12,25 +12,21 @@
 > [!CAUTION]
 > **免责声明：** 本项目仅用于技术学习与协议互操作性研究，**100% 非商业开源**（无收费、无广告、无遥测），且**与 VNG Corporation 或 Zalo 无任何关联**。72 小时响应下架承诺详见[法律声明与致谢](#-法律声明与致谢)。
 
-![Windows 上的 ctdozlite 原生界面](../assets/demo-windows.png)
+![Windows 上的 ZGlass Liquid Glass 原生界面](../assets/demo-windows.png)
 
 ---
 
-## v0.1.8 更新亮点
+## ⚡ 实测性能对比
 
-- **OpenH264 音视频通话全面升级：** 接收视频与画中画采用原生 OpenH264 解码（支持最高 1080p 竖屏），低延迟 `640×480 @ 24fps` 严格 FIFO 推流队列，修复收发音频延迟并新增 RTCP `SR+SDES`、TWCC 反馈、Audio/Video NACK 重传、Opus FEC 及正式版通话日志脱敏。
-- **内置直接打印图片窗口 (`#277`)：** 支持所见即所得预览、旋转/翻转、DPI 估算、8 种纸张尺寸、`1`/`2`/`4`/`9` 宫格排版、文档增强模式、导出 PNG 以及 Win32 GDI / CUPS `lp` 原生打印。
-- **同步、历史与界面稳定性修复：** 统一群组标识 `group_wire_id` 迁移 ([#296](https://github.com/ctdoteam1110/ctdozlite/pull/296))、Sync V2 WebSocket 重连恢复与 `502` 错误去重 ([#295](https://github.com/ctdoteam1110/ctdozlite/pull/295))、修复重启后群组历史隐藏问题 ([#264](https://github.com/ctdoteam1110/ctdozlite/pull/264))、消息合并时保持聊天滚动位置稳定 ([#270](https://github.com/ctdoteam1110/ctdozlite/pull/270))、保留纯文本气泡换行 ([#292](https://github.com/ctdoteam1110/ctdozlite/pull/292)) 及设置目录选择器后台线程化 ([#283](https://github.com/ctdoteam1110/ctdozlite/pull/283))。
-- **前置 `v0.1.7` 核心底座：** 纯 Rust iOS Sync V2 ([#274](https://github.com/ctdoteam1110/ctdozlite/pull/274))、macOS `Cmd+V` 剪贴板修复 ([#273](https://github.com/ctdoteam1110/ctdozlite/pull/273))、免打扰双向同步与 `download_dir` ([#269](https://github.com/ctdoteam1110/ctdozlite/pull/269), [#275](https://github.com/ctdoteam1110/ctdozlite/pull/275))、`session_vault` 本地加密、SQLite v8 隔离与 40+ 格式预览。
-
-## ⚡ 实测性能对比 (`v0.1.8`)
-
-| 指标 (Windows 11, `--release`) | 官方 Electron 客户端 | `ctdozlite` (Rust 原生) |
+| 指标 (Windows 11, x64) | 官方 Electron 客户端 | ZGlass (Rust 原生) |
 | :--- | :--- | :--- |
-| **待机内存 (Working Set)** | 1,800 – 1,975 MB | **~97 MB** *(节省 >94%)* |
-| **后台进程数** | 7 个进程 | **单一原生进程 (1 个)** |
-| **窗口冷启动耗时** | 2.5 – 4.0 秒 | **~0.04 – 0.15 秒** |
+| **待机 / 日常聊天内存** | 850 – 1,900 MB | **~65 – 140 MB** *(随图片视频缓存与 Liquid Glass 浮动)* |
+| **后台进程数** | 6 – 8 个进程 | **单一原生进程 (1 个)** |
+| **发布包体积** | ~136 MB+ | **~67 MB** *(Windows 便携版 `.exe`)* · **~33 MB** *(macOS `.dmg`)* |
+| **窗口冷启动耗时** | 2.5 – 5.0 秒 | **~0.15 – 0.4 秒** |
 | **运行时依赖** | Chromium + Node.js | **纯原生二进制**（仅视频通话可选依赖 `ffmpeg`） |
+
+> **参考测试条件：** Windows 11 x64，单账号（SQLite 约 50–200 个会话，开启 Liquid Glass，未开启视频通话/FFmpeg）。浏览大量高清图片/视频时内存会自然增长，并通过 `mem_compact` 定期回收。
 
 ---
 
@@ -46,28 +42,28 @@
 
 ## 📥 下载安装与常用命令
 
-前往 **[GitHub Releases](https://github.com/ctdoteam1110/ctdozlite/releases)** 下载对应系统的预编译包：
+前往 **[GitHub Releases](https://github.com/quanbt4567/zglass/releases)** 下载对应系统的预编译包：
 
 | 操作系统 | 安装包类型 | 使用方式 |
 | :--- | :--- | :--- |
-| **Windows** | `.exe` 安装版 / 便携版 `.exe` | 运行安装程序或直接打开 `ctdozlite.exe` |
-| **macOS** | `.dmg` (`arm64`, `x86_64`, Universal) | 打开 `.dmg`，将 `ctdozlite.app` 拖入 `/Applications` |
+| **Windows** | `.exe` 安装版 / 便携版 `.exe` | 运行安装程序或直接打开 `zglass.exe` |
+| **macOS** | `.dmg` (`arm64`, `x86_64`, Universal) | 打开 `.dmg`，将 `zglass.app` 拖入 `/Applications` |
 | **Linux** | `.deb`, `.rpm`, `.AppImage`, `.tar.gz` | 使用包管理器安装，或 `chmod +x` 后直接运行 `.AppImage` |
 
 | 常用 CLI 参数 | 说明 |
 | :--- | :--- |
-| `ctdozlite --gui` | 启动桌面图形界面 *(默认)* |
-| `ctdozlite --tui --qr` | 启动终端界面 (TUI) 并立即生成登录二维码 |
-| `ctdozlite --data-dir <PATH> --gui` | 自定义会话、数据库、媒体与缓存目录 |
-| `ctdozlite --logout` | 清除本地登录会话并退出 |
+| `zglass --gui` | 启动桌面图形界面 *(默认)* |
+| `zglass --tui --qr` | 启动终端界面 (TUI) 并立即生成登录二维码 |
+| `zglass --data-dir <PATH> --gui` | 自定义会话、数据库、媒体与缓存目录 |
+| `zglass --logout` | 清除本地登录会话并退出 |
 
 <details>
 <summary><b>🛠️ 从源码编译 (Rust 1.75+ & CMake 3.15+)</b></summary>
 
 ```bash
-git clone https://github.com/ctdoteam1110/ctdozlite.git
-cd ctdozlite
-CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo build --release --locked --bin ctdozlite
+git clone https://github.com/quanbt4567/zglass.git
+cd zglass
+CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo build --release --locked --bin zglass
 ```
 </details>
 
@@ -92,7 +88,7 @@ CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo build --release --locked --bin ctdozlite
 | **Thuong Tin** | [@thuongtin](https://github.com/thuongtin) | 10 项 PR：`--data-dir`、macOS 辅助组件、原子会话写入、媒体缓存、消息唯一标识去重与引用跳转 |
 | **社区核心贡献** | [@cuongdm75](https://github.com/cuongdm75) · [@Fin12n](https://github.com/Fin12n) · [@hoanglong149](https://github.com/hoanglong149) · [@ngxccc](https://github.com/ngxccc) · [@TraiNguyenVan](https://github.com/TraiNguyenVan) · [@ducseul](https://github.com/ducseul) · [@gr219](https://github.com/gr219) · [@GrootTheDeveloper](https://github.com/GrootTheDeveloper) · [@minhngoc2512](https://github.com/minhngoc2512) · [@Leoaxo098](https://github.com/Leoaxo098) · [@ziq3](https://github.com/ziq3) · [@NamGTitm](https://github.com/NamGTitm) · [@Keinamvy](https://github.com/Keinamvy) · [@NguyenThoaizippro](https://github.com/NguyenThoaizippro) · [@thanhtrieunguyen](https://github.com/thanhtrieunguyen) · [@teexiii](https://github.com/teexiii) · [@Trinity030-dev](https://github.com/Trinity030-dev) · [@bangpham9706](https://github.com/bangpham9706) · [@khonloi](https://github.com/khonloi) | 纯 Rust Sync V2（`#274`）、macOS `Cmd+V`/`NSImage`（`#273`）、静音同步与 `download_dir`（`#269`、`#275`）、图片滚轮缩放步进修复（`#282`）、Sync V2 / TUI LLM 助手 / Telegram 桥接（`@hoanglong149`）、文件卡片/转发、Linux 输入法修复、多账号、托盘、Twemoji 与群投票 |
 
-👉 完整 **124+ 位贡献者荣誉榜**：**[Contributors Wall](https://ctdozlite.ctdo.net/contributors.html)**。
+👉 完整贡献者列表：**[GitHub Contributors](https://github.com/quanbt4567/zglass/graphs/contributors)** · 上游项目 **[ctdoteam1110/ctdozlite](https://github.com/ctdoteam1110/ctdozlite)**。
 
 ---
 

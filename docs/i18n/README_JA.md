@@ -1,10 +1,10 @@
-# ctdozlite
+# ZGlass
 
 **[Tiếng Việt](../../README.md)** · **[English](README_EN.md)** · **[한국어](README_KO.md)** · **[日本語](README_JA.md)** · **[简体中文](README_ZH.md)**
 
-ElectronやChromiumを一切使わず、純**Rust**（`eframe`/`egui` + `ratatui`）でZalo Web/PC APIおよびWebSocketと直接通信する超軽量デスクトップクライアントです。
+ElectronやChromiumを一切使わず、純**Rust**（`eframe`/`egui` + `ratatui`）でLiquid Glass UIと統合AIアシスタントを備えた超軽量Zaloデスクトップクライアントです。
 
-- **クイックリンク:** [公式サイト](https://ctdozlite.ctdo.net/) · [GitHub Releases](https://github.com/ctdoteam1110/ctdozlite/releases) · [導入ガイド](../CAI_DAT.md)
+- **クイックリンク:** [公式サイト](https://zglass-web.vercel.app/) · [GitHub Releases](https://github.com/quanbt4567/zglass/releases) · [導入ガイド](../CAI_DAT.md)
 - **Issue作成前の確認:** [機能と制限](../TINH_NANG.md) · [既知の問題](../DA_BIET.md) · [トラブルシューティング](../KHAC_PHUC_SU_CO.md)
 
 ![重要なお知らせ — 免責事項および知的財産権](../assets/warning-ja.svg)
@@ -12,25 +12,21 @@ ElectronやChromiumを一切使わず、純**Rust**（`eframe`/`egui` + `ratatui
 > [!CAUTION]
 > **免責事項:** 本プロジェクトは学習およびプロトコル互換性研究のみを目的とした**完全非営利のオープンソース**であり、**VNG Corporation および Zalo とは一切関係ありません**。72時間以内の削除対応方針は[法的事項と謝辞](#-法的事項と謝辞)をご覧ください。
 
-![Windows上のctdozliteネイティブUI](../assets/demo-windows.png)
+![Windows上のZGlass Liquid GlassネイティブUI](../assets/demo-windows.png)
 
 ---
 
-## v0.1.8 の主な新機能
+## ⚡ 実測パフォーマンス比較
 
-- **OpenH264 通話・ビデオ通話の全面強化:** 受信映像および PIP のネイティブ OpenH264 デコード（縦向き最大 1080p 対応）、GOP 内 P-frame 順序を保つ低遅延 `640×480 @ 24fps` 送信、音声遅延修正、RTCP `SR+SDES`・TWCC フィードバック・Audio/Video NACK 再送・Opus FEC、本番環境ログ秘匿に対応。
-- **アプリ内ダイレクト画像印刷ウィンドウ (`#277`):** WYSIWYG プレビュー、回転・反転、DPI 推定、8 種用紙サイズ、`1`/`2`/`4`/`9` 分割レイアウト、文書モード、PNG 保存、Win32 GDI / CUPS `lp` 直接印刷を搭載。
-- **同期・履歴・UI 安定性修正:** グループ ID 正規化移行 ([#296](https://github.com/ctdoteam1110/ctdozlite/pull/296))、Sync V2 WebSocket 復旧と `502` 重複抑制 ([#295](https://github.com/ctdoteam1110/ctdozlite/pull/295))、再起動後のグループ履歴復元 ([#264](https://github.com/ctdoteam1110/ctdozlite/pull/264))、メッセージ統合時のスクロール固定 ([#270](https://github.com/ctdoteam1110/ctdozlite/pull/270))、改行保持修正 ([#292](https://github.com/ctdoteam1110/ctdozlite/pull/292))、設定フォルダ選択の非同期化 ([#283](https://github.com/ctdoteam1110/ctdozlite/pull/283))。
-- **前版 `v0.1.7` の基盤機能:** 純Rust製 iOS Sync V2 ([#274](https://github.com/ctdoteam1110/ctdozlite/pull/274))、macOS `Cmd+V` 貼り付け ([#273](https://github.com/ctdoteam1110/ctdozlite/pull/273))、ミュート双方向同期・`download_dir` 対応 ([#269](https://github.com/ctdoteam1110/ctdozlite/pull/269), [#275](https://github.com/ctdoteam1110/ctdozlite/pull/275))、`session_vault` 暗号化、SQLite v8 分離、40+形式プレビュー。
-
-## ⚡ パフォーマンス比較 (`v0.1.8`)
-
-| 指標 (Windows 11, `--release`) | 公式 Electron 版 | `ctdozlite` (Rust Native) |
+| 指標 (Windows 11, x64) | 公式 Electron 版 | ZGlass (Rust Native) |
 | :--- | :--- | :--- |
-| **待機時 RAM (Working Set)** | 1,800 – 1,975 MB | **約 97 MB** *(94%以上削減)* |
-| **常駐プロセス数** | 7 プロセス | **単一ネイティブプロセス (1個)** |
-| **ウィンドウ起動時間** | 2.5 – 4.0 秒 | **約 0.04 – 0.15 秒** |
+| **待機・通常チャット RAM** | 850 – 1,900 MB | **約 65 – 140 MB** *(メディアキャッシュ・Liquid Glass により変動)* |
+| **常駐プロセス数** | 6 – 8 プロセス | **単一ネイティブプロセス (1個)** |
+| **配布パッケージサイズ** | ~136 MB+ | **約 67 MB** *(Windows ポータブル `.exe`)* · **約 33 MB** *(macOS `.dmg`)* |
+| **ウィンドウ起動時間** | 2.5 – 5.0 秒 | **約 0.15 – 0.4 秒** |
 | **ランタイム依存** | Chromium + Node.js | **純ネイティブバイナリ**（ビデオ通話のみ `ffmpeg` 任意） |
+
+> **測定条件:** Windows 11 x64、1アカウント（SQLite 約50–200スレッド、Liquid Glass 有効、ビデオ通話/FFmpeg 無効）。高解像度画像・動画の表示に伴いメモリは一時的に増加し、`mem_compact` により定期解放されます。
 
 ---
 
@@ -46,28 +42,28 @@ ElectronやChromiumを一切使わず、純**Rust**（`eframe`/`egui` + `ratatui
 
 ## 📥 インストールと使い方
 
-**[GitHub Releases](https://github.com/ctdoteam1110/ctdozlite/releases)** から各OS向けのビルド済みパッケージを入手できます:
+**[GitHub Releases](https://github.com/quanbt4567/zglass/releases)** から各OS向けのビルド済みパッケージを入手できます:
 
 | OS | パッケージ | 導入手順 |
 | :--- | :--- | :--- |
-| **Windows** | `.exe` インストーラー / ポータブル `.exe` | インストーラー実行、または `ctdozlite.exe` を直接起動 |
-| **macOS** | `.dmg` (`arm64`, `x86_64`, Universal) | `.dmg` を開き `ctdozlite.app` を `/Applications` へコピー |
+| **Windows** | `.exe` インストーラー / ポータブル `.exe` | インストーラー実行、または `zglass.exe` を直接起動 |
+| **macOS** | `.dmg` (`arm64`, `x86_64`, Universal) | `.dmg` を開き `zglass.app` を `/Applications` へコピー |
 | **Linux** | `.deb`, `.rpm`, `.AppImage`, `.tar.gz` | パッケージ導入、または `chmod +x` 後に `.AppImage` を実行 |
 
 | 主な CLI オプション | 説明 |
 | :--- | :--- |
-| `ctdozlite --gui` | デスクトップ GUI で起動 *(デフォルト)* |
-| `ctdozlite --tui --qr` | ターミナル UI で起動しログイン QR を表示 |
-| `ctdozlite --data-dir <PATH> --gui` | セッション・DB・メディア・キャッシュの保存先を指定 |
-| `ctdozlite --logout` | 保存済みセッションを削除して終了 |
+| `zglass --gui` | デスクトップ GUI で起動 *(デフォルト)* |
+| `zglass --tui --qr` | ターミナル UI で起動しログイン QR を表示 |
+| `zglass --data-dir <PATH> --gui` | セッション・DB・メディア・キャッシュの保存先を指定 |
+| `zglass --logout` | 保存済みセッションを削除して終了 |
 
 <details>
 <summary><b>🛠️ ソースコードからビルド (Rust 1.75+ & CMake 3.15+)</b></summary>
 
 ```bash
-git clone https://github.com/ctdoteam1110/ctdozlite.git
-cd ctdozlite
-CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo build --release --locked --bin ctdozlite
+git clone https://github.com/quanbt4567/zglass.git
+cd zglass
+CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo build --release --locked --bin zglass
 ```
 </details>
 
@@ -92,7 +88,7 @@ CMAKE_POLICY_VERSION_MINIMUM=3.5 cargo build --release --locked --bin ctdozlite
 | **Thuong Tin** | [@thuongtin](https://github.com/thuongtin) | 10件のPR: `--data-dir`、macOSヘルパー、アトミック保存、メディアキャッシュ、メッセージID重複排除 |
 | **コミュニティ主要貢献者** | [@cuongdm75](https://github.com/cuongdm75) · [@Fin12n](https://github.com/Fin12n) · [@hoanglong149](https://github.com/hoanglong149) · [@ngxccc](https://github.com/ngxccc) · [@TraiNguyenVan](https://github.com/TraiNguyenVan) · [@ducseul](https://github.com/ducseul) · [@gr219](https://github.com/gr219) · [@GrootTheDeveloper](https://github.com/GrootTheDeveloper) · [@minhngoc2512](https://github.com/minhngoc2512) · [@Leoaxo098](https://github.com/Leoaxo098) · [@ziq3](https://github.com/ziq3) · [@NamGTitm](https://github.com/NamGTitm) · [@Keinamvy](https://github.com/Keinamvy) · [@NguyenThoaizippro](https://github.com/NguyenThoaizippro) · [@thanhtrieunguyen](https://github.com/thanhtrieunguyen) · [@teexiii](https://github.com/teexiii) · [@Trinity030-dev](https://github.com/Trinity030-dev) · [@bangpham9706](https://github.com/bangpham9706) · [@khonloi](https://github.com/khonloi) | 純Rust Sync V2（`#274`）、macOS `Cmd+V`/`NSImage`（`#273`）、ミュート同期＆`download_dir`（`#269`, `#275`）、画像ズーム25%調整（`#282`）、Sync V2 / TUI LLMエージェント / Telegram連携（`@hoanglong149`）、ファイルカード/転送、Linux IME、マルチアカウント、トレイ、Twemoji＆投票 |
 
-👉 全 **124名以上の貢献者一覧**: **[Contributors Wall](https://ctdozlite.ctdo.net/contributors.html)**。
+👉 貢献者一覧: **[GitHub Contributors](https://github.com/quanbt4567/zglass/graphs/contributors)** · アップストリーム **[ctdoteam1110/ctdozlite](https://github.com/ctdoteam1110/ctdozlite)**。
 
 ---
 

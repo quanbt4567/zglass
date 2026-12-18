@@ -173,6 +173,11 @@ fn build_engine(
     engine.disable_symbol("import");
     engine.disable_symbol("eval");
     engine.set_max_operations(MAX_OPERATIONS);
+    engine.set_max_call_levels(16);
+    engine.set_max_expr_depths(32, 16);
+    engine.set_max_string_size(32_768);
+    engine.set_max_array_size(512);
+    engine.set_max_map_size(256);
     let start = Instant::now();
     engine.on_progress(move |_ops| {
         if start.elapsed() > std::time::Duration::from_secs(TIMEOUT_SECS) {
