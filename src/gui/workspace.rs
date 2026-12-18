@@ -9063,20 +9063,36 @@ impl ZaloGuiApp {
                         .scheduled_items
                         .iter()
                         .any(|s| s.thread_id == thread_id);
-                    let picker_reserve = if posting_restricted {
-                        0.0
+                    let ai_panel_reserve = if self.ai_panel_open {
+                        let desired: f32 = if self.ai_loading || self.ai_error.is_some() {
+                            160.0
+                        } else if !self.ai_suggestions.is_empty() {
+                            220.0
+                        } else if !self.ai_output.is_empty() {
+                            306.0
+                        } else {
+                            132.0
+                        };
+                        let cap = (ui.available_height() * 0.56).max(132.0);
+                        desired.min(cap)
                     } else {
-                        (if self.replying_to.is_some() { 52.0 } else { 0.0 })
-                            + (if self.editing_message.is_some() { 52.0 } else { 0.0 })
-                            + (if self.voice_recorder.is_some() { 46.0 } else { 0.0 })
-                            + (if has_typing_banner { 36.0 } else { 0.0 })
-                            + (if self.pending_attachments.is_empty() {
-                                0.0
-                            } else {
-                                92.0
-                            })
-                            + (if has_sched_banner { 36.0 } else { 0.0 })
+                        0.0
                     };
+                    let picker_reserve = ai_panel_reserve
+                        + if posting_restricted {
+                            0.0
+                        } else {
+                            (if self.replying_to.is_some() { 52.0 } else { 0.0 })
+                                + (if self.editing_message.is_some() { 52.0 } else { 0.0 })
+                                + (if self.voice_recorder.is_some() { 46.0 } else { 0.0 })
+                                + (if has_typing_banner { 36.0 } else { 0.0 })
+                                + (if self.pending_attachments.is_empty() {
+                                    0.0
+                                } else {
+                                    92.0
+                                })
+                                + (if has_sched_banner { 36.0 } else { 0.0 })
+                        };
                     let mut pending_action: Option<(usize, BubbleAction)> = None;
                     let mut poll_actions: Vec<(String, PollCardAction)> = Vec::new();
                     let mut poll_fetches: Vec<(String, i64)> = Vec::new();
@@ -10789,39 +10805,25 @@ impl ZaloGuiApp {
                                 bottom: 2.0,
                             })
                             .show(ui, |ui| {
-                                ui.set_width((central_rect.width() - ai_h_margin * 2.0 - 28.0).max(160.0));
+                                let ai_inner_w = (central_rect.width() - ai_h_margin * 2.0 - 32.0)
+                                    .min(ui.available_width())
+                                    .max(160.0);
+                                ui.set_width(ai_inner_w);
+                                ui.set_max_width(ai_inner_w);
                                 ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} Trợ lý AI{}",
-                                            lucide::SPARKLES,
-                                            if self.ai_title.is_empty() {
-                                                String::new()
-                                            } else {
-                                                format!(" · {}", self.ai_title)
-                                            }
-                                        ))
-                                        .size(12.5)
-                                        .color(pal.primary_hover)
-                                        .strong(),
-                                    );
-                                    if !self.ai_meta_label.is_empty() {
-                                        ui.label(
-                                            RichText::new(&self.ai_meta_label)
-                                                .size(11.0)
-                                                .color(pal.text_muted),
-                                        );
-                                    }
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
                                         if ui
                                             .add(
                                                 egui::Button::new(
                                                     RichText::new(lucide::X)
                                                         .size(12.0)
-                                                        .color(pal.text_secondary),
+                                                        .color(pal.text_primary),
                                                 )
-                                                .fill(Color32::TRANSPARENT)
-                                                .frame(false),
+                                                .fill(pal.bg_input)
+                                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                                .rounding(Rounding::same(8.0))
+                                                .min_size(Vec2::new(26.0, 22.0)),
                                             )
                                             .on_hover_cursor(CursorIcon::PointingHand)
                                             .on_hover_text("Đóng Trợ lý AI")
@@ -10838,13 +10840,43 @@ impl ZaloGuiApp {
                                                 )
                                                 .fill(pal.bg_input)
                                                 .stroke(Stroke::new(1.0_f32, pal.border))
-                                                .rounding(Rounding::same(8.0)),
+                                                .rounding(Rounding::same(8.0))
+                                                .min_size(Vec2::new(66.0, 22.0)),
                                             )
                                             .on_hover_cursor(CursorIcon::PointingHand)
                                             .clicked()
                                         {
                                             ai_open_settings = true;
                                         }
+                                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!(
+                                                        "{} Trợ lý AI{}",
+                                                        lucide::SPARKLES,
+                                                        if self.ai_title.is_empty() {
+                                                            String::new()
+                                                        } else {
+                                                            format!(" · {}", self.ai_title)
+                                                        }
+                                                    ))
+                                                    .size(12.5)
+                                                    .color(pal.primary_hover)
+                                                    .strong(),
+                                                )
+                                                .truncate(),
+                                            );
+                                            if !self.ai_meta_label.is_empty() {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&self.ai_meta_label)
+                                                            .size(11.0)
+                                                            .color(pal.text_muted),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            }
+                                        });
                                     });
                                 });
 
@@ -10923,9 +10955,10 @@ impl ZaloGuiApp {
                                         });
                                     } else if !self.ai_output.is_empty() {
                                         ui.add_space(8.0);
+                                        let ai_scroll_max = (ai_panel_reserve - 168.0).clamp(64.0_f32, 136.0_f32);
                                         egui::ScrollArea::vertical()
                                             .id_salt("ai_panel_output_scroll")
-                                            .max_height(145.0)
+                                            .max_height(ai_scroll_max)
                                             .auto_shrink([false, true])
                                             .show(ui, |ui| {
                                                 ui.label(

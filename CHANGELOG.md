@@ -5,6 +5,13 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-18
+
+### Sửa lỗi bố cục Bảng Trợ lý AI
+
+- **Sửa lỗi bảng Trợ lý AI bị che phần dưới và che nút đóng `×`:** Dự trữ chiều cao chuẩn xác cho `ai_panel_open` khi tính khung cuộn tin nhắn (`picker_reserve`), giới hạn chiều cao cuộn kết quả AI thích ứng theo kích thước cửa sổ để luôn hiển thị trọn vẹn nội dung, các nút *Sao chép / Chèn / Lưu Cloud*, ô hỏi tiếp và khung soạn tin bên dưới.
+- **Giữ cố định nút đóng `×` và `Cài đặt AI` ở góc phải:** Sắp xếp hàng tiêu đề từ phải sang trái kết hợp tự động cắt gọn (`truncate`) tiêu đề/tên model khi cửa sổ hẹp.
+
 ## [0.3.7] - 2026-12-18
 
 ### Bộ hình nền Liquid Glass tích hợp sẵn
