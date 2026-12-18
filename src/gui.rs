@@ -1370,6 +1370,12 @@ pub enum GuiEvent {
     ScriptLogsUpdated { thread_id: String },
     /// Kết quả tóm tắt nhóm chạy off-UI-thread (`INV-3`).
     GroupSummaryReady { message: String },
+    /// Result of an off-UI-thread interactive AI assistant action.
+    AiAssistFinished(Result<crate::llm::AiAssistOutput, String>),
+    /// Result of an off-UI-thread live LLM connectivity test.
+    LlmTestFinished(Result<(String, u64), String>),
+    /// Result of an off-UI-thread live model discovery request.
+    LlmModelsFetched(Result<Vec<String>, String>),
     /// Danh sách script của thread đã nạp từ SQLite off-UI-thread (`INV-3`).
     ThreadScriptsLoaded {
         thread_id: String,
@@ -2820,6 +2826,18 @@ pub struct ZaloGuiApp {
     /// LLM connection test result (transient, not persisted).
     llm_test_result: Option<String>,
     llm_test_pending: bool,
+    llm_models_list: Vec<String>,
+    llm_models_loading: bool,
+    ai_panel_open: bool,
+    ai_loading: bool,
+    ai_thread_id: String,
+    ai_title: String,
+    ai_output: String,
+    ai_error: Option<String>,
+    ai_suggestions: Vec<String>,
+    ai_ask_input: String,
+    ai_prev_draft: Option<String>,
+    ai_meta_label: String,
     profile_menu_open: bool,
     sync_popover_open: bool,
     sync_btn_rect: Option<Rect>,
@@ -3361,6 +3379,18 @@ impl ZaloGuiApp {
             thread_list_cache: None,
             llm_test_result: None,
             llm_test_pending: false,
+            llm_models_list: Vec::new(),
+            llm_models_loading: false,
+            ai_panel_open: false,
+            ai_loading: false,
+            ai_thread_id: String::new(),
+            ai_title: String::new(),
+            ai_output: String::new(),
+            ai_error: None,
+            ai_suggestions: Vec::new(),
+            ai_ask_input: String::new(),
+            ai_prev_draft: None,
+            ai_meta_label: String::new(),
             profile_menu_open: false,
             sync_popover_open: false,
             sync_btn_rect: None,
@@ -5002,6 +5032,158 @@ impl ZaloGuiApp {
 
     /// Re-read the pinned board of the open thread, throttled.
     ///
+    /// Run an interactive AI assistant action off the UI thread and report via `GuiEvent::AiAssistFinished`.
+    pub(super) fn trigger_ai_assist(
+        &mut self,
+        ctx: &egui::Context,
+        thread_id: String,
+        action: crate::llm::AiAssistAction,
+    ) {
+        if self.ai_loading {
+            self.show_toast("⏳ Trợ lý AI đang xử lý yêu cầu trước đó…");
+            return;
+        }
+        let ep = crate::llm::UnifiedProvider::from_settings(
+            &self.settings.llm_base_url,
+            &self.settings.llm_api_key,
+            &self.settings.llm_model,
+        )
+        .ep;
+        self.ai_panel_open = true;
+        self.ai_loading = true;
+        self.ai_thread_id = thread_id.clone();
+        self.ai_title = action.title().to_string();
+        self.ai_error = None;
+        self.ai_suggestions.clear();
+        self.ai_meta_label = format!("{} · đang xử lý…", ep.model);
+        if matches!(action, crate::llm::AiAssistAction::Rewrite { .. }) {
+            self.ai_prev_draft = Some(self.input_message.clone());
+        } else {
+            self.ai_output.clear();
+        }
+        let uin = self.user_uin.clone();
+        let threads_snap = self.threads.clone();
+        let tx = self.event_tx.clone();
+        let ctx_clone = ctx.clone();
+        std::thread::spawn(move || {
+            let result = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt.block_on(async {
+                    let db = crate::store::db_path_for_account(&uin);
+                    let gctx = match crate::store::MessageStore::open(&db) {
+                        Ok(store) => {
+                            crate::group_llm::build_group_context(&store, &threads_snap, &thread_id)
+                        }
+                        Err(_) => {
+                            let name = threads_snap
+                                .iter()
+                                .find(|t| t.id == thread_id)
+                                .map(|t| t.name.clone())
+                                .unwrap_or_default();
+                            let recent = threads_snap
+                                .iter()
+                                .find(|t| t.id == thread_id)
+                                .map(|t| {
+                                    t.messages
+                                        .iter()
+                                        .rev()
+                                        .take(30)
+                                        .rev()
+                                        .map(|m| crate::group_llm::GroupRecentMessage {
+                                            sender: m.sender.clone(),
+                                            text: m.text.clone(),
+                                            time: m.time.clone(),
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            crate::group_llm::GroupContext {
+                                thread_id: thread_id.clone(),
+                                thread_name: name,
+                                recent_messages: recent,
+                                ..Default::default()
+                            }
+                        }
+                    };
+                    crate::llm::run_ai_assist(&ep, thread_id, &action, &gctx)
+                        .await
+                        .map_err(|e| e.to_string())
+                }),
+                Err(e) => Err(format!("Không thể khởi tạo runtime AI: {e}")),
+            };
+            let _ = tx.send(GuiEvent::AiAssistFinished(result));
+            ctx_clone.request_repaint();
+        });
+    }
+
+    /// Run a live LLM connectivity check off the UI thread.
+    pub(super) fn trigger_llm_test_connection(&mut self, ctx: &egui::Context) {
+        if self.llm_test_pending {
+            return;
+        }
+        let ep = crate::llm::UnifiedProvider::from_settings(
+            &self.settings.llm_base_url,
+            &self.settings.llm_api_key,
+            &self.settings.llm_model,
+        )
+        .ep;
+        self.llm_test_pending = true;
+        self.llm_test_result = Some(format!("⏳ Đang kiểm tra {}…", ep.model));
+        let tx = self.event_tx.clone();
+        let ctx_clone = ctx.clone();
+        std::thread::spawn(move || {
+            let res = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt.block_on(async {
+                    crate::llm::test_connection(&ep)
+                        .await
+                        .map_err(|e| e.to_string())
+                }),
+                Err(e) => Err(format!("Lỗi runtime: {e}")),
+            };
+            let _ = tx.send(GuiEvent::LlmTestFinished(res));
+            ctx_clone.request_repaint();
+        });
+    }
+
+    /// Discover live models from the configured LLM endpoint off the UI thread.
+    pub(super) fn trigger_llm_fetch_models(&mut self, ctx: &egui::Context) {
+        if self.llm_models_loading {
+            return;
+        }
+        let ep = crate::llm::UnifiedProvider::from_settings(
+            &self.settings.llm_base_url,
+            &self.settings.llm_api_key,
+            &self.settings.llm_model,
+        )
+        .ep;
+        self.llm_models_loading = true;
+        let tx = self.event_tx.clone();
+        let ctx_clone = ctx.clone();
+        std::thread::spawn(move || {
+            let res = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt.block_on(async {
+                    let list = crate::llm::fetch_models(&ep.base_url, &ep.api_key).await;
+                    if list.is_empty() {
+                        Err("Không lấy được danh sách model (kiểm tra Base URL & API key)".to_string())
+                    } else {
+                        Ok(list)
+                    }
+                }),
+                Err(e) => Err(format!("Lỗi runtime: {e}")),
+            };
+            let _ = tx.send(GuiEvent::LlmModelsFetched(res));
+            ctx_clone.request_repaint();
+        });
+    }
+
     /// Fetch server-side pinned board topics once per selected conversation (silent on error).
     fn maybe_refresh_board_pins(&mut self) {
         let Some((tid, is_group, is_cloud)) =
@@ -9290,6 +9472,62 @@ impl ZaloGuiApp {
                 }
                 GuiEvent::GroupSummaryReady { message } => {
                     self.show_toast(message);
+                }
+                GuiEvent::AiAssistFinished(res) => {
+                    self.ai_loading = false;
+                    match res {
+                        Ok(out) => {
+                            self.ai_panel_open = true;
+                            self.ai_thread_id = out.thread_id;
+                            self.ai_title = out.title;
+                            self.ai_meta_label = format!("{} · {} ms", out.model, out.latency_ms);
+                            self.ai_error = None;
+                            self.ai_suggestions = out.suggestions;
+                            if out.replace_draft && !out.text.is_empty() {
+                                self.input_message = out.text.clone();
+                                self.ai_output = format!("Đã cập nhật khung soạn tin:\n{}", out.text);
+                                self.show_toast("✨ Đã viết lại tin nhắn — có thể bấm Hoàn tác");
+                            } else {
+                                self.ai_output = out.text;
+                            }
+                        }
+                        Err(err) => {
+                            self.ai_panel_open = true;
+                            self.ai_error = Some(err.clone());
+                            self.ai_meta_label = "Lỗi kết nối AI".to_string();
+                            self.show_toast(format!("⚠️ AI: {err}"));
+                        }
+                    }
+                }
+                GuiEvent::LlmTestFinished(res) => {
+                    self.llm_test_pending = false;
+                    match res {
+                        Ok((model, ms)) => {
+                            self.llm_test_result =
+                                Some(format!("✅ Kết nối thành công ({ms} ms · {model})"));
+                        }
+                        Err(err) => {
+                            self.llm_test_result = Some(format!("⚠️ {err}"));
+                        }
+                    }
+                }
+                GuiEvent::LlmModelsFetched(res) => {
+                    self.llm_models_loading = false;
+                    match res {
+                        Ok(models) => {
+                            let count = models.len();
+                            if self.settings.llm_model.trim().is_empty() {
+                                if let Some(first) = models.first() {
+                                    self.settings.llm_model = first.clone();
+                                }
+                            }
+                            self.llm_models_list = models;
+                            self.show_toast(format!("✅ Đã tải {count} mô hình AI từ máy chủ"));
+                        }
+                        Err(err) => {
+                            self.show_toast(format!("⚠️ {err}"));
+                        }
+                    }
                 }
                 GuiEvent::ThreadScriptsLoaded {
                     thread_id,

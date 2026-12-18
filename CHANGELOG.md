@@ -5,6 +5,20 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-18
+
+### Nâng cấp Trợ lý AI tích hợp (AI Suite)
+
+- **Menu `✨ AI` ngay trên thanh công cụ khung soạn tin & Bảng Trợ lý AI nổi:**
+  - **Tóm tắt cuộc trò chuyện (30 tin gần nhất):** Hoạt động cho cả chat 1-1 lẫn nhóm (thay thế hoàn toàn nút `(sắp có)` cũ), hỗ trợ **Sao chép**, **Chèn vào ô chat** hoặc **Lưu thẳng vào Cloud của tôi**.
+  - **Trích xuất việc cần làm & Deadline:** Tự lọc đầu việc, người phụ trách và lịch hẹn có trong đoạn chat.
+  - **Gợi ý 3 câu trả lời nhanh:** Hiển thị 3 thẻ gợi ý bấm-là-điền ngay phía trên khung nhập tin nhắn.
+  - **Hỏi đáp AI về đoạn chat hiện tại:** Đặt câu hỏi trực tiếp về nội dung cuộc trò chuyện (bọc ngữ cảnh chống prompt-injection `<HOI_THOAI>`).
+  - **Viết lại & Dịch bản nháp đang gõ:** Chỉnh tin nhắn theo 5 chế độ (*Lịch sự / Chuyên nghiệp*, *Ngắn gọn / Súc tích*, *Sửa chính tả & diễn đạt*, *Dịch sang Tiếng Anh*, *Dịch sang Tiếng Việt*) kèm nút **Hoàn tác bản gốc** 1 chạm.
+- **Nâng cấp Cài đặt AI (`Cài đặt → Tiện ích → Cấu hình mô hình AI`):**
+  - Thêm nút chọn nhanh 1 chạm cho **Google Gemini**, **OpenAI**, **Anthropic Claude** (hỗ trợ native `/v1/messages`), **DeepSeek**, **Groq**, **OpenRouter** và **Ollama (Local)**.
+  - Bổ sung nút **Tải danh sách model** trực tiếp từ server + ComboBox chọn model, và **Kiểm tra kết nối** thật có đo độ trễ (`ms`). Hỗ trợ biến môi trường `ZGLASS_BASE_URL` / `ZGLASS_API_KEY` / `ZGLASS_MODEL`.
+
 ## [0.3.4] - 2026-12-18
 
 ### Sửa lỗi & Giao diện

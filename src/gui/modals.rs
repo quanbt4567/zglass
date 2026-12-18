@@ -6512,13 +6512,100 @@ impl ZaloGuiApp {
                                                         });
                                                     ui.add_space(10.0);
                                                 }
-                                                ui.label(RichText::new("Base URL (tương thích OpenAI)").color(pal.text_primary).size(12.2));
+                                                ui.label(
+                                                    RichText::new("Chọn nhanh nhà cung cấp AI:")
+                                                        .color(pal.text_secondary)
+                                                        .size(11.8),
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                                    for (label, url, model) in [
+                                                        (
+                                                            "Google Gemini",
+                                                            "https://generativelanguage.googleapis.com/v1beta/openai",
+                                                            "gemini-2.5-flash",
+                                                        ),
+                                                        (
+                                                            "OpenAI",
+                                                            "https://api.openai.com/v1",
+                                                            "gpt-4.1-mini",
+                                                        ),
+                                                        (
+                                                            "Claude",
+                                                            "https://api.anthropic.com/v1",
+                                                            "claude-sonnet-4-6",
+                                                        ),
+                                                        (
+                                                            "DeepSeek",
+                                                            "https://api.deepseek.com/v1",
+                                                            "deepseek-chat",
+                                                        ),
+                                                        (
+                                                            "Groq (Nhanh)",
+                                                            "https://api.groq.com/openai/v1",
+                                                            "llama-3.3-70b-versatile",
+                                                        ),
+                                                        (
+                                                            "OpenRouter",
+                                                            "https://openrouter.ai/api/v1",
+                                                            "google/gemini-2.5-flash",
+                                                        ),
+                                                        (
+                                                            "Ollama (Local)",
+                                                            "http://127.0.0.1:11434/v1",
+                                                            "qwen2.5:7b",
+                                                        ),
+                                                    ] {
+                                                        let active = self
+                                                            .settings
+                                                            .llm_base_url
+                                                            .trim()
+                                                            .trim_end_matches('/')
+                                                            .eq_ignore_ascii_case(url);
+                                                        let preset_btn = egui::Button::new(
+                                                            RichText::new(label)
+                                                                .size(11.5)
+                                                                .color(if active {
+                                                                    Color32::WHITE
+                                                                } else {
+                                                                    pal.text_primary
+                                                                }),
+                                                        )
+                                                        .fill(if active {
+                                                            pal.primary
+                                                        } else {
+                                                            pal.bg_input
+                                                        })
+                                                        .stroke(Stroke::new(
+                                                            1.0_f32,
+                                                            if active {
+                                                                pal.primary
+                                                            } else {
+                                                                pal.border
+                                                            },
+                                                        ))
+                                                        .rounding(Rounding::same(14.0));
+                                                        if ui
+                                                            .add(preset_btn)
+                                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                                            .clicked()
+                                                        {
+                                                            self.settings.llm_base_url = url.to_string();
+                                                            self.settings.llm_model = model.to_string();
+                                                            self.llm_models_list.clear();
+                                                            self.llm_test_result = None;
+                                                        }
+                                                    }
+                                                });
+                                                ui.add_space(10.0);
+                                                ui.label(RichText::new("Base URL (OpenAI-compatible / Anthropic)").color(pal.text_primary).size(12.2));
                                                 ui.add_space(2.0);
                                                 ui.add_sized(
                                                     [card_w, 30.0],
                                                     egui::TextEdit::singleline(&mut self.settings.llm_base_url)
                                                         .vertical_align(Align::Center)
-                                                        .hint_text("https://.../v1 — trống = theo opencode.json"),
+                                                        .hint_text("https://generativelanguage.googleapis.com/v1beta/openai"),
                                                 );
                                                 ui.add_space(8.0);
                                                 ui.label(RichText::new("API key").color(pal.text_primary).size(12.2));
@@ -6527,41 +6614,115 @@ impl ZaloGuiApp {
                                                     [card_w, 30.0],
                                                     egui::TextEdit::singleline(&mut self.settings.llm_api_key)
                                                         .vertical_align(Align::Center)
-                                                        .hint_text("sk-... (biến CTDOZ_API_KEY ưu tiên hơn)")
+                                                        .hint_text("AIza... / sk-... (trống nếu dùng Ollama local)")
                                                         .password(true),
                                                 );
                                                 ui.add_space(8.0);
-                                                ui.label(RichText::new("Tên Model").color(pal.text_primary).size(12.2));
+                                                ui.horizontal(|ui| {
+                                                    ui.label(RichText::new("Tên Model").color(pal.text_primary).size(12.2));
+                                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                        let fetch_lbl = if self.llm_models_loading {
+                                                            "⏳ Đang tải model…"
+                                                        } else {
+                                                            "Tải danh sách model"
+                                                        };
+                                                        if ui
+                                                            .add_enabled(
+                                                                !self.llm_models_loading,
+                                                                egui::Button::new(
+                                                                    RichText::new(fetch_lbl)
+                                                                        .size(11.2)
+                                                                        .color(pal.primary_hover),
+                                                                )
+                                                                .fill(pal.soft_tint(pal.primary))
+                                                                .stroke(Stroke::new(
+                                                                    1.0_f32,
+                                                                    pal.soft_stroke(pal.primary),
+                                                                ))
+                                                                .rounding(Rounding::same(6.0)),
+                                                            )
+                                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                                            .clicked()
+                                                        {
+                                                            self.trigger_llm_fetch_models(ui.ctx());
+                                                        }
+                                                    });
+                                                });
                                                 ui.add_space(2.0);
                                                 ui.add_sized(
                                                     [card_w, 30.0],
                                                     egui::TextEdit::singleline(&mut self.settings.llm_model)
                                                         .vertical_align(Align::Center)
-                                                        .hint_text("agnes-2.0-flash — trống = theo opencode.json"),
+                                                        .hint_text("gemini-2.5-flash / gpt-4.1-mini / claude-sonnet-4-6"),
                                                 );
+                                                if !self.llm_models_list.is_empty() {
+                                                    ui.add_space(6.0);
+                                                    let models_snap = self.llm_models_list.clone();
+                                                    egui::ComboBox::from_id_salt("settings_llm_model_picker")
+                                                        .width(card_w)
+                                                        .selected_text(format!(
+                                                            "Chọn nhanh từ {} model đã tải…",
+                                                            models_snap.len()
+                                                        ))
+                                                        .show_ui(ui, |ui| {
+                                                            for mid in &models_snap {
+                                                                if ui
+                                                                    .selectable_label(
+                                                                        self.settings.llm_model == *mid,
+                                                                        mid,
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    self.settings.llm_model = mid.clone();
+                                                                }
+                                                            }
+                                                        });
+                                                }
                                                 ui.add_space(10.0);
-                                                ui.horizontal(|ui| {
-                                                    if settings_btn_primary(ui, "Lưu", pal).clicked() {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    if settings_btn_primary(ui, "Lưu cấu hình AI", pal).clicked() {
                                                         self.settings.save();
                                                         self.show_toast("Đã lưu cấu hình AI");
                                                     }
-                                                    if settings_btn_secondary(ui, "Kiểm tra kết nối", pal).clicked() {
-                                                        let ep = crate::llm::UnifiedProvider::from_settings(
-                                                            &self.settings.llm_base_url.clone(),
-                                                            &self.settings.llm_api_key.clone(),
-                                                            &self.settings.llm_model.clone(),
+                                                    if ui
+                                                        .add_enabled(
+                                                            !self.llm_test_pending,
+                                                            egui::Button::new(
+                                                                RichText::new(if self.llm_test_pending {
+                                                                    "⏳ Đang kiểm tra…"
+                                                                } else {
+                                                                    "Kiểm tra kết nối"
+                                                                })
+                                                                .size(12.2)
+                                                                .color(pal.text_primary),
+                                                            )
+                                                            .fill(settings_btn_fill_secondary(pal))
+                                                            .stroke(Stroke::new(1.0_f32, pal.border))
+                                                            .rounding(Rounding::same(8.0))
+                                                            .min_size(Vec2::new(0.0, 30.0)),
                                                         )
-                                                        .ep;
-                                                        self.llm_test_result = Some(format!("{} · {}", ep.source, ep.model));
-                                                        self.llm_test_pending = true;
+                                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                                        .clicked()
+                                                    {
+                                                        self.trigger_llm_test_connection(ui.ctx());
                                                     }
                                                     if let Some(ref r) = self.llm_test_result {
-                                                        ui.label(RichText::new(format!("→ {r}")).color(pal.text_secondary).size(11.5));
+                                                        ui.label(
+                                                            RichText::new(r)
+                                                                .color(if r.starts_with("✅") {
+                                                                    pal.accent_online
+                                                                } else if r.starts_with("⚠️") {
+                                                                    pal.danger_text
+                                                                } else {
+                                                                    pal.text_secondary
+                                                                })
+                                                                .size(11.5),
+                                                        );
                                                     }
                                                 });
-                                                ui.add_space(4.0);
+                                                ui.add_space(6.0);
                                                 ui.label(
-                                                    RichText::new("Biến môi trường CTDOZ_BASE_URL / CTDOZ_API_KEY / CTDOZ_MODEL luôn được ưu tiên.")
+                                                    RichText::new("Hỗ trợ biến môi trường ZGLASS_BASE_URL / ZGLASS_API_KEY / ZGLASS_MODEL. Bấm nút AI ngay trên khung chat để tóm tắt, trích xuất deadline, gợi ý trả lời và viết lại tin nhắn.")
                                                         .color(pal.text_muted)
                                                         .size(11.0),
                                                 );

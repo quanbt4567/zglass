@@ -5975,9 +5975,8 @@ impl ZaloGuiApp {
                                         }
                                     }
                                     ui.add_space(10.0);
-                                    // LLM: nút tóm tắt (StubProvider → toast "sắp có").
                                     let sum_btn = egui::Button::new(
-                                        RichText::new("✨ Tóm tắt nhóm (sắp có)")
+                                        RichText::new(format!("{} Tóm tắt nhóm bằng AI", lucide::SPARKLES))
                                             .size(11.5)
                                             .color(pal.primary_hover),
                                     )
@@ -5990,38 +5989,11 @@ impl ZaloGuiApp {
                                         .on_hover_cursor(CursorIcon::PointingHand)
                                         .clicked()
                                     {
-                                        let uin = self.user_uin.clone();
-                                        let threads_snap = self.threads.clone();
-                                        let gid = ws_id.clone();
-                                        let tx = self.event_tx.clone();
-                                        self.group_summary_pending =
-                                            Some("⏳ Đang tổng hợp tóm tắt nhóm…".to_string());
-                                        std::thread::spawn(move || {
-                                            let db = crate::store::db_path_for_account(&uin);
-                                            let msg = match crate::store::MessageStore::open(&db) {
-                                                Ok(store) => {
-                                                    let gctx = crate::group_llm::build_group_context(
-                                                        &store,
-                                                        &threads_snap,
-                                                        &gid,
-                                                    );
-                                                    let p = crate::group_llm::StubProvider;
-                                                    match crate::group_llm::LlmProvider::summarize(
-                                                        &p, &gctx,
-                                                    ) {
-                                                        Ok(s) => s,
-                                                        Err(e) => e.to_string(),
-                                                    }
-                                                }
-                                                Err(_) => {
-                                                    "chưa cấu hình LLM — tính năng tóm tắt nhóm sắp có"
-                                                        .to_string()
-                                                }
-                                            };
-                                            let _ = tx.send(crate::gui::GuiEvent::GroupSummaryReady {
-                                                message: msg,
-                                            });
-                                        });
+                                        self.trigger_ai_assist(
+                                            ui.ctx(),
+                                            ws_id.clone(),
+                                            crate::llm::AiAssistAction::Summarize,
+                                        );
                                     }
                                 });
                             let scroll_id = Id::new(("drw_sec_ext_scroll", d_id.as_str()));
@@ -10672,6 +10644,351 @@ impl ZaloGuiApp {
                         }
                     }
 
+                    if self.ai_panel_open {
+                        let ai_h_margin = if pal.is_glass {
+                            if is_narrow_w { 8.0 } else { 14.0 }
+                        } else {
+                            8.0
+                        };
+                        let ai_fill = if pal.is_glass {
+                            if pal.is_dark {
+                                Color32::from_rgba_unmultiplied(18, 24, 38, 212)
+                            } else {
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 224)
+                            }
+                        } else {
+                            pal.bg_elevated
+                        };
+                        let ai_stroke = if pal.is_glass {
+                            pal.glass_rim_edge
+                        } else {
+                            pal.soft_stroke(pal.primary)
+                        };
+                        let mut ai_run_action: Option<crate::llm::AiAssistAction> = None;
+                        let mut ai_insert_text: Option<String> = None;
+                        let mut ai_copy_text: Option<String> = None;
+                        let mut ai_save_cloud: Option<String> = None;
+                        let mut ai_undo_draft = false;
+                        let mut ai_open_settings = false;
+                        let mut ai_close = false;
+                        egui::Frame::none()
+                            .fill(ai_fill)
+                            .stroke(Stroke::new(1.0_f32, ai_stroke))
+                            .rounding(Rounding::same(14.0))
+                            .inner_margin(Margin::symmetric(14.0, 10.0))
+                            .outer_margin(Margin {
+                                left: ai_h_margin,
+                                right: ai_h_margin,
+                                top: 4.0,
+                                bottom: 2.0,
+                            })
+                            .show(ui, |ui| {
+                                ui.set_width((central_rect.width() - ai_h_margin * 2.0 - 28.0).max(160.0));
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} Trợ lý AI{}",
+                                            lucide::SPARKLES,
+                                            if self.ai_title.is_empty() {
+                                                String::new()
+                                            } else {
+                                                format!(" · {}", self.ai_title)
+                                            }
+                                        ))
+                                        .size(12.5)
+                                        .color(pal.primary_hover)
+                                        .strong(),
+                                    );
+                                    if !self.ai_meta_label.is_empty() {
+                                        ui.label(
+                                            RichText::new(&self.ai_meta_label)
+                                                .size(11.0)
+                                                .color(pal.text_muted),
+                                        );
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(lucide::X)
+                                                        .size(12.0)
+                                                        .color(pal.text_secondary),
+                                                )
+                                                .fill(Color32::TRANSPARENT)
+                                                .frame(false),
+                                            )
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .on_hover_text("Đóng Trợ lý AI")
+                                            .clicked()
+                                        {
+                                            ai_close = true;
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("Cài đặt AI")
+                                                        .size(11.0)
+                                                        .color(pal.text_secondary),
+                                                )
+                                                .fill(pal.bg_input)
+                                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                                .rounding(Rounding::same(8.0)),
+                                            )
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            ai_open_settings = true;
+                                        }
+                                    });
+                                });
+
+                                ui.add_space(6.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                                    for (lbl, act) in [
+                                        ("Tóm tắt", crate::llm::AiAssistAction::Summarize),
+                                        ("Việc cần làm", crate::llm::AiAssistAction::ExtractTasks),
+                                        ("Gợi ý trả lời", crate::llm::AiAssistAction::SuggestReplies),
+                                    ] {
+                                        if ui
+                                            .add_enabled(
+                                                !self.ai_loading,
+                                                egui::Button::new(
+                                                    RichText::new(lbl)
+                                                        .size(11.2)
+                                                        .color(pal.text_primary),
+                                                )
+                                                .fill(pal.bg_input)
+                                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                                .rounding(Rounding::same(12.0)),
+                                            )
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            ai_run_action = Some(act);
+                                        }
+                                    }
+                                });
+
+                                if self.ai_loading {
+                                    ui.add_space(8.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label(
+                                            RichText::new("Đang phân tích hội thoại…")
+                                                .size(12.0)
+                                                .color(pal.text_secondary),
+                                        );
+                                    });
+                                } else if let Some(ref err) = self.ai_error {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(format!("⚠️ {err}"))
+                                            .size(12.0)
+                                            .color(pal.danger_text),
+                                    );
+                                } else {
+                                    if !self.ai_suggestions.is_empty() {
+                                        ui.add_space(8.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                            for sug in &self.ai_suggestions {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new(sug)
+                                                                .size(12.0)
+                                                                .color(pal.primary_hover),
+                                                        )
+                                                        .fill(pal.soft_tint(pal.primary))
+                                                        .stroke(Stroke::new(
+                                                            1.0_f32,
+                                                            pal.soft_stroke(pal.primary),
+                                                        ))
+                                                        .rounding(Rounding::same(14.0)),
+                                                    )
+                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                    .on_hover_text("Bấm để điền vào khung soạn tin")
+                                                    .clicked()
+                                                {
+                                                    ai_insert_text = Some(sug.clone());
+                                                }
+                                            }
+                                        });
+                                    } else if !self.ai_output.is_empty() {
+                                        ui.add_space(8.0);
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("ai_panel_output_scroll")
+                                            .max_height(145.0)
+                                            .auto_shrink([false, true])
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(&self.ai_output)
+                                                        .size(12.4)
+                                                        .color(pal.text_primary),
+                                                );
+                                            });
+                                        ui.add_space(6.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(format!("{} Sao chép", lucide::COPY))
+                                                            .size(11.2)
+                                                            .color(pal.text_primary),
+                                                    )
+                                                    .fill(pal.bg_input)
+                                                    .stroke(Stroke::new(1.0_f32, pal.border))
+                                                    .rounding(Rounding::same(8.0)),
+                                                )
+                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                ai_copy_text = Some(self.ai_output.clone());
+                                            }
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Chèn vào ô chat")
+                                                            .size(11.2)
+                                                            .color(pal.text_primary),
+                                                    )
+                                                    .fill(pal.bg_input)
+                                                    .stroke(Stroke::new(1.0_f32, pal.border))
+                                                    .rounding(Rounding::same(8.0)),
+                                                )
+                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                ai_insert_text = Some(self.ai_output.clone());
+                                            }
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Lưu vào Cloud")
+                                                            .size(11.2)
+                                                            .color(pal.primary_hover),
+                                                    )
+                                                    .fill(pal.soft_tint(pal.primary))
+                                                    .stroke(Stroke::new(
+                                                        1.0_f32,
+                                                        pal.soft_stroke(pal.primary),
+                                                    ))
+                                                    .rounding(Rounding::same(8.0)),
+                                                )
+                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                ai_save_cloud = Some(self.ai_output.clone());
+                                            }
+                                            if self.ai_prev_draft.is_some()
+                                                && ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("Hoàn tác bản gốc")
+                                                                .size(11.2)
+                                                                .color(pal.danger_text),
+                                                        )
+                                                        .fill(pal.soft_tint(pal.danger))
+                                                        .stroke(Stroke::new(
+                                                            1.0_f32,
+                                                            pal.soft_stroke(pal.danger),
+                                                        ))
+                                                        .rounding(Rounding::same(8.0)),
+                                                    )
+                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                    .clicked()
+                                            {
+                                                ai_undo_draft = true;
+                                            }
+                                        });
+                                    }
+                                }
+
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    let ask_w = (ui.available_width() - 62.0).max(100.0);
+                                    let te = ui.add_sized(
+                                        [ask_w, 28.0],
+                                        egui::TextEdit::singleline(&mut self.ai_ask_input)
+                                            .hint_text("Hỏi AI về cuộc trò chuyện này…")
+                                            .vertical_align(Align::Center),
+                                    );
+                                    let enter_ask = te.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    let btn_ask = ui
+                                        .add_enabled(
+                                            !self.ai_loading && !self.ai_ask_input.trim().is_empty(),
+                                            egui::Button::new(
+                                                RichText::new("Hỏi")
+                                                    .size(11.8)
+                                                    .color(Color32::WHITE)
+                                                    .strong(),
+                                            )
+                                            .fill(pal.primary)
+                                            .rounding(Rounding::same(8.0))
+                                            .min_size(Vec2::new(52.0, 28.0)),
+                                        )
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .clicked();
+                                    if (enter_ask || btn_ask)
+                                        && !self.ai_loading
+                                        && !self.ai_ask_input.trim().is_empty()
+                                    {
+                                        let q = self.ai_ask_input.trim().to_string();
+                                        self.ai_ask_input.clear();
+                                        ai_run_action =
+                                            Some(crate::llm::AiAssistAction::Ask { question: q });
+                                    }
+                                });
+                            });
+
+                        if ai_close {
+                            self.ai_panel_open = false;
+                        }
+                        if ai_open_settings {
+                            self.settings_modal_open = true;
+                            self.settings_tab = SettingsTab::Utilities;
+                        }
+                        if let Some(txt) = ai_copy_text {
+                            ui.ctx().copy_text(txt);
+                            self.show_toast("Đã sao chép kết quả AI");
+                        }
+                        if let Some(txt) = ai_insert_text {
+                            self.input_message = txt;
+                            self.show_toast("Đã điền vào khung soạn tin");
+                        }
+                        if ai_undo_draft {
+                            if let Some(orig) = self.ai_prev_draft.take() {
+                                self.input_message = orig;
+                                self.show_toast("Đã khôi phục bản nháp gốc");
+                            }
+                        }
+                        if let Some(txt) = ai_save_cloud {
+                            if let Some(cloud_id) = self
+                                .threads
+                                .iter()
+                                .find(|t| t.name.contains("Cloud của tôi"))
+                                .map(|t| t.id.clone())
+                            {
+                                if let Some(tx) = WORKER_TX.get() {
+                                    let _ = tx.send(WorkerCmd::SendMessage {
+                                        to_id: cloud_id,
+                                        text: format!("[Trợ lý AI · {}]\n{}", thread_name, txt),
+                                        is_group: false,
+                                    });
+                                }
+                                self.show_toast("Đã lưu kết quả AI vào Cloud của tôi");
+                            } else {
+                                self.show_toast("Không tìm thấy hội thoại Cloud của tôi");
+                            }
+                        }
+                        if let Some(act) = ai_run_action {
+                            self.trigger_ai_assist(ui.ctx(), thread_id.clone(), act);
+                        }
+                    }
+
                     // 4. Bottom Message Composer Bar — Zalo PC 2-row style (Toolbar strip + Full-width Input & Send)
                     let mut sticker_btn_rect = Rect::NOTHING;
                     let glass_comp_h_margin = if pal.is_glass {
@@ -11231,6 +11548,126 @@ impl ZaloGuiApp {
                                     .clicked()
                                 {
                                     self.schedule_modal_open = !self.schedule_modal_open;
+                                }
+
+                                let mut composer_ai_action: Option<crate::llm::AiAssistAction> = None;
+                                let mut composer_ai_open_panel = false;
+                                let mut composer_ai_open_settings = false;
+                                let draft_has_text = !self.input_message.trim().is_empty();
+                                ui.menu_button(
+                                    RichText::new(format!("{} AI", lucide::SPARKLES))
+                                        .size(12.2)
+                                        .color(if self.ai_panel_open || self.ai_loading {
+                                            pal.primary_hover
+                                        } else {
+                                            pal.text_secondary
+                                        })
+                                        .strong(),
+                                    |ui| {
+                                        style_context_menu(ui, pal, 240.0);
+                                        if context_menu_item(
+                                            ui,
+                                            Some(lucide::SPARKLES),
+                                            "Tóm tắt cuộc trò chuyện",
+                                            pal,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            composer_ai_action =
+                                                Some(crate::llm::AiAssistAction::Summarize);
+                                            ui.close_menu();
+                                        }
+                                        if context_menu_item(
+                                            ui,
+                                            Some(lucide::CHECK),
+                                            "Trích xuất việc cần làm & Deadline",
+                                            pal,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            composer_ai_action =
+                                                Some(crate::llm::AiAssistAction::ExtractTasks);
+                                            ui.close_menu();
+                                        }
+                                        if context_menu_item(
+                                            ui,
+                                            Some(lucide::MESSAGE_SQUARE),
+                                            "Gợi ý 3 câu trả lời nhanh",
+                                            pal,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            composer_ai_action =
+                                                Some(crate::llm::AiAssistAction::SuggestReplies);
+                                            ui.close_menu();
+                                        }
+                                        if context_menu_item(
+                                            ui,
+                                            Some(lucide::SEARCH),
+                                            "Hỏi đáp AI về đoạn chat này",
+                                            pal,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            composer_ai_open_panel = true;
+                                            ui.close_menu();
+                                        }
+                                        if draft_has_text {
+                                            context_menu_divider(ui, pal);
+                                            for mode in [
+                                                crate::llm::AiRewriteMode::Polite,
+                                                crate::llm::AiRewriteMode::Concise,
+                                                crate::llm::AiRewriteMode::FixGrammar,
+                                                crate::llm::AiRewriteMode::TranslateEn,
+                                                crate::llm::AiRewriteMode::TranslateVi,
+                                            ] {
+                                                if context_menu_item(
+                                                    ui,
+                                                    Some(lucide::SPARKLES),
+                                                    mode.label(),
+                                                    pal,
+                                                    false,
+                                                )
+                                                .clicked()
+                                                {
+                                                    composer_ai_action =
+                                                        Some(crate::llm::AiAssistAction::Rewrite {
+                                                            draft: self.input_message.clone(),
+                                                            mode,
+                                                        });
+                                                    ui.close_menu();
+                                                }
+                                            }
+                                        }
+                                        context_menu_divider(ui, pal);
+                                        if context_menu_item(
+                                            ui,
+                                            Some(lucide::SLIDERS),
+                                            "Cấu hình mô hình AI…",
+                                            pal,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            composer_ai_open_settings = true;
+                                            ui.close_menu();
+                                        }
+                                    },
+                                );
+                                if composer_ai_open_panel {
+                                    self.ai_panel_open = true;
+                                    self.ai_title = "Hỏi đáp hội thoại".to_string();
+                                }
+                                if composer_ai_open_settings {
+                                    self.settings_modal_open = true;
+                                    self.settings_tab = SettingsTab::Utilities;
+                                }
+                                if let Some(act) = composer_ai_action {
+                                    self.trigger_ai_assist(ui.ctx(), thread_id.clone(), act);
                                 }
                             });
 
