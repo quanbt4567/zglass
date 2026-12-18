@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
+use futures_util::StreamExt as _;
 use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
 
 use crate::chat::{self, Sync2QuerySpec, Sync2RequestType, Thread};
@@ -44,7 +45,10 @@ pub(crate) fn is_raw_call_duration_text(raw: &str) -> bool {
 const PAGE: u32 = 50;
 /// Pages per thread per run (1 000 messages); run again to go further back.
 const MAX_PAGES: usize = 20;
-const PAUSE: Duration = Duration::from_millis(400);
+const PAUSE: Duration = Duration::from_millis(80);
+const PHASE3_CONCURRENCY: usize = 4;
+const PHASE4_CONCURRENCY: usize = 6;
+const PHASE4_MAX_PAGES: usize = 4;
 
 /// Set by the GUI's "Dừng" button; checked between pages.
 pub static CANCEL: AtomicBool = AtomicBool::new(false);
@@ -202,6 +206,7 @@ pub async fn sync_thread(s: &Session, t: &mut Thread) -> Result<usize> {
         cursor = next_cursor(t, "").unwrap_or_else(|| "0".to_string());
     }
 
+    let mut dirty_pages: usize = 0;
     for _ in 0..MAX_PAGES {
         if CANCEL.load(Ordering::Relaxed) {
             break;
@@ -215,10 +220,13 @@ pub async fn sync_thread(s: &Session, t: &mut Thread) -> Result<usize> {
         let before = t.messages.len();
         chat::merge_group_history(t, &resp);
         if t.messages.len() > before {
-            added += persist_thread_snapshot(&db_path, t.clone()).await?;
+            dirty_pages += 1;
+            if dirty_pages >= 4 {
+                added += persist_thread_snapshot(&db_path, t.clone()).await?;
+                dirty_pages = 0;
+            }
         }
         if t.messages.len() == before && !is_old && next_is_old && has_more {
-            // Server signaled cold-storage pagination (`isOld = 1`) for this cursor; retry page once via getoldv2.
             is_old = true;
             tokio::time::sleep(PAUSE).await;
             continue;
@@ -229,6 +237,9 @@ pub async fn sync_thread(s: &Session, t: &mut Thread) -> Result<usize> {
         }
         cursor = require_next_cursor(resp_cursor.or_else(|| next_cursor(t, &cursor)), &cursor)?;
         tokio::time::sleep(PAUSE).await;
+    }
+    if dirty_pages > 0 {
+        added += persist_thread_snapshot(&db_path, t.clone()).await?;
     }
     Ok(added)
 }
@@ -411,6 +422,130 @@ pub fn v2_error_status_note(
 }
 
 /// Filters `queries` to omit partitions listed in `excluded_partitions`, avoiding redundant
+/// Build Stage 0 (preview) and Stage 1 (full history) Sync V2 query lists.
+///
+/// Requests full history (`from = 0`) whenever `force_full_history` is set (explicit user phone sync)
+/// or a thread has fewer than `SYNC_V2_PREVIEW_LIMIT` local messages (e.g. only login preview stubs),
+/// preventing older phone history from being skipped because a single recent preview set `max_ts`.
+pub fn build_sync_v2_initial_queries(
+    targets: &[SyncV2PartitionTarget],
+    local_stats: &std::collections::HashMap<String, (usize, i64, i64)>,
+    force_full_history: bool,
+) -> (Vec<Sync2QuerySpec>, Vec<Sync2QuerySpec>) {
+    let min_populated = SYNC_V2_PREVIEW_LIMIT as usize;
+    let mut preview_queries = Vec::with_capacity(targets.len());
+    let mut full_queries = Vec::with_capacity(targets.len());
+    for target in targets {
+        let (from_ts, is_incremental) = if force_full_history {
+            (0_i64, false)
+        } else {
+            local_stats
+                .get(&target.thread_id)
+                .copied()
+                .filter(|&(count, _, max_ts)| count >= min_populated && max_ts > 0)
+                .map_or((0_i64, false), |(_, _, max_ts)| {
+                    (max_ts.saturating_add(1), true)
+                })
+        };
+        if is_incremental && target.remote_last_ts > 0 && from_ts > target.remote_last_ts {
+            continue;
+        }
+        preview_queries.push(Sync2QuerySpec {
+            partition: target.partition.clone(),
+            from: from_ts,
+            to: chat::SYNC2_MAX_TS_RANGE_END,
+            limit: SYNC_V2_PREVIEW_LIMIT,
+        });
+        full_queries.push(Sync2QuerySpec {
+            partition: target.partition.clone(),
+            from: from_ts,
+            to: chat::SYNC2_MAX_TS_RANGE_END,
+            limit: SYNC_V2_FULL_LIMIT,
+        });
+    }
+    (preview_queries, full_queries)
+}
+
+/// Filter and narrow Stage 1 full-history Sync V2 queries using Stage 0 preview results:
+/// drops partitions that reported empty `502` or returned fewer than `SYNC_V2_PREVIEW_LIMIT`
+/// messages (already complete), and caps `to = oldest_ts - 1` for deeper threads so Stage 0
+/// messages are not downloaded a second time.
+pub fn filter_stage1_queries_after_preview(
+    queries: &[Sync2QuerySpec],
+    excluded_partitions: &std::collections::HashSet<String>,
+    stage0_stats: &std::collections::HashMap<String, (usize, i64)>,
+) -> Vec<Sync2QuerySpec> {
+    let preview_cap = SYNC_V2_PREVIEW_LIMIT as usize;
+    let mut out = Vec::with_capacity(queries.len());
+    for q in queries {
+        if excluded_partitions.contains(&q.partition) {
+            continue;
+        }
+        if let Some(&(count, oldest_ts)) = stage0_stats.get(&q.partition) {
+            if count < preview_cap {
+                continue;
+            }
+            let mut narrowed = q.clone();
+            if oldest_ts > narrowed.from {
+                narrowed.to = oldest_ts.saturating_sub(1);
+            }
+            out.push(narrowed);
+        } else {
+            out.push(q.clone());
+        }
+    }
+    out
+}
+
+/// Resolved Sync V2 partition target for incremental/preview message sync.
+#[derive(Debug, Clone)]
+pub struct SyncV2PartitionTarget {
+    pub partition: String,
+    pub thread_id: String,
+    pub remote_last_ts: i64,
+}
+
+static SYNC_V2_STAGE0_ACTIVE: AtomicBool = AtomicBool::new(false);
+static SYNC_V2_STAGE0_STATS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, (usize, i64)>>,
+> = std::sync::OnceLock::new();
+
+fn stage0_stats_store() -> &'static std::sync::Mutex<std::collections::HashMap<String, (usize, i64)>>
+{
+    SYNC_V2_STAGE0_STATS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn begin_stage0_tracking() {
+    if let Ok(mut map) = stage0_stats_store().lock() {
+        map.clear();
+    }
+    SYNC_V2_STAGE0_ACTIVE.store(true, Ordering::Release);
+}
+
+fn end_stage0_tracking() -> std::collections::HashMap<String, (usize, i64)> {
+    SYNC_V2_STAGE0_ACTIVE.store(false, Ordering::Release);
+    stage0_stats_store()
+        .lock()
+        .map(|mut map| std::mem::take(&mut *map))
+        .unwrap_or_default()
+}
+
+fn record_stage0_partition_stat(partition: &str, msg_count: usize, min_ts: i64) {
+    if !SYNC_V2_STAGE0_ACTIVE.load(Ordering::Acquire) {
+        return;
+    }
+    if let Ok(mut map) = stage0_stats_store().lock() {
+        map.entry(partition.to_string())
+            .and_modify(|(cnt, oldest)| {
+                *cnt = cnt.saturating_add(msg_count);
+                if min_ts > 0 && (*oldest == 0 || min_ts < *oldest) {
+                    *oldest = min_ts;
+                }
+            })
+            .or_insert((msg_count, min_ts));
+    }
+}
+
 /// Stage 1 retries for partitions whose Stage 0 query returned error-only `502`.
 pub fn filter_queries_excluding_partitions(
     queries: &[Sync2QuerySpec],
@@ -1550,13 +1685,6 @@ pub fn format_sync_failure_reason(reason: &SyncFailureReason) -> String {
     }
 }
 
-/// Resolved Sync V2 partition target for incremental/preview message sync.
-struct SyncV2PartitionTarget {
-    partition: String,
-    thread_id: String,
-    remote_last_ts: i64,
-}
-
 /// Resolve raw discovered conversation IDs via `resolve_znoise_ids` (`12390`) and
 /// `decrypt_global_noise_ids` (`12054`, up to 2 retries), updating the global [`ZNoiseIdMap`]
 /// and dropping unresolved base32 IDs (`GV-065`).
@@ -1940,38 +2068,16 @@ where
             }
 
             let db_for_bounds = store::db_path_for_account(&uin);
-            let local_bounds = tokio::task::spawn_blocking(move || {
+            let local_stats = tokio::task::spawn_blocking(move || {
                 MessageStore::open(&db_for_bounds)
-                    .and_then(|st| st.thread_ts_bounds())
+                    .and_then(|st| st.thread_sync_stats())
                     .unwrap_or_default()
             })
             .await
             .unwrap_or_default();
 
-            let mut preview_queries = Vec::new();
-            let mut full_queries = Vec::new();
-            for target in &targets {
-                let (from_ts, is_incremental) = local_bounds
-                    .get(&target.thread_id)
-                    .copied()
-                    .filter(|&(_, max_ts)| max_ts > 0)
-                    .map_or((0_i64, false), |(_, max_ts)| (max_ts.saturating_add(1), true));
-                if is_incremental && target.remote_last_ts > 0 && from_ts > target.remote_last_ts {
-                    continue;
-                }
-                preview_queries.push(Sync2QuerySpec {
-                    partition: target.partition.clone(),
-                    from: from_ts,
-                    to: chat::SYNC2_MAX_TS_RANGE_END,
-                    limit: SYNC_V2_PREVIEW_LIMIT,
-                });
-                full_queries.push(Sync2QuerySpec {
-                    partition: target.partition.clone(),
-                    from: from_ts,
-                    to: chat::SYNC2_MAX_TS_RANGE_END,
-                    limit: SYNC_V2_FULL_LIMIT,
-                });
-            }
+            let (preview_queries, full_queries) =
+                build_sync_v2_initial_queries(&targets, &local_stats, send_phone_prompt);
 
             let stages: [(&[Sync2QuerySpec], u8, f32); 2] = [
                 (&preview_queries, chat::SYNC2_PRIORITY_HIGH, 0.22),
@@ -1983,20 +2089,27 @@ where
             let mut fulfilled_message_chunks = 0usize;
             let mut empty_502_partitions: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
+            let mut stage0_stats: std::collections::HashMap<String, (usize, i64)> =
+                std::collections::HashMap::new();
             'v2_stages: for (stage_idx, (stage_queries, priority, base_prog)) in
                 stages.into_iter().enumerate()
             {
+                if stage_idx == 0 {
+                    begin_stage0_tracking();
+                } else {
+                    stage0_stats = end_stage0_tracking();
+                }
                 let filtered_queries;
-                let effective_queries: &[Sync2QuerySpec] =
-                    if stage_idx == 1 && !empty_502_partitions.is_empty() {
-                        filtered_queries = filter_queries_excluding_partitions(
-                            stage_queries,
-                            &empty_502_partitions,
-                        );
-                        &filtered_queries
-                    } else {
-                        stage_queries
-                    };
+                let effective_queries: &[Sync2QuerySpec] = if stage_idx == 1 {
+                    filtered_queries = filter_stage1_queries_after_preview(
+                        stage_queries,
+                        &empty_502_partitions,
+                        &stage0_stats,
+                    );
+                    &filtered_queries
+                } else {
+                    stage_queries
+                };
                 if effective_queries.is_empty() {
                     continue;
                 }
@@ -2114,7 +2227,7 @@ where
                                         }
                                         if reason == SyncFailureReason::BatchTimeout
                                             && protocol == PhoneSyncProtocol::V2
-                                            && consecutive_chunk_timeouts < 2
+                                            && consecutive_chunk_timeouts < 4
                                         {
                                             consecutive_chunk_timeouts += 1;
                                             warnings.push(sanitize_sync_warning(&diagnostic));
@@ -2173,6 +2286,7 @@ where
                     }
                 }
             }
+            let _ = end_stage0_tracking();
             if skipped_502_chunks > 0 {
                 crate::logger::log_sync(&format!(
                     "V2 summary: fulfilled_chunks={fulfilled_message_chunks}, skipped_502_chunks={skipped_502_chunks}, empty_502_partitions={}",
@@ -2465,39 +2579,50 @@ where
             }
         })
         .collect();
-    let chunks: Vec<&[String]> = known_ids.chunks(25).collect();
+    let chunks: Vec<Vec<String>> = known_ids.chunks(25).map(<[String]>::to_vec).collect();
     let total_chunks = chunks.len().max(1);
-    for (idx, chunk) in chunks.into_iter().enumerate() {
+    let mut completed_chunks = 0usize;
+    let mut phase3_stream = futures_util::stream::iter(chunks.into_iter().enumerate().map(
+        |(idx, chunk)| async move {
+            if PHONE_SYNC_CANCEL.load(Ordering::Relaxed) {
+                return (idx, None);
+            }
+            let res = chat::get_last_msgs(s, &chunk).await;
+            (idx, Some(res))
+        },
+    ))
+    .buffer_unordered(PHASE3_CONCURRENCY);
+    while let Some((idx, res_opt)) = futures_util::StreamExt::next(&mut phase3_stream).await {
         if PHONE_SYNC_CANCEL.load(Ordering::Relaxed) {
             let _ = chat::cancel_phone_sync(s, &pub_key).await;
             break;
         }
-        match chat::get_last_msgs(s, chunk).await {
-            Ok(response) => chat::merge_previews(threads, &response),
-            Err(error) => warnings.push(format!(
-                "Tải tin nhắn xem trước lô {}: {}",
-                idx + 1,
-                sync_error_summary(&error)
-            )),
+        if let Some(res) = res_opt {
+            match res {
+                Ok(response) => chat::merge_previews(threads, &response),
+                Err(error) => warnings.push(format!(
+                    "Tải tin nhắn xem trước lô {}: {}",
+                    idx + 1,
+                    sync_error_summary(&error)
+                )),
+            }
         }
-        let frac = 0.45 + 0.25 * ((idx + 1) as f32 / total_chunks as f32);
+        completed_chunks += 1;
+        let frac = 0.45 + 0.25 * (completed_chunks as f32 / total_chunks as f32);
         on_progress(
             frac,
             format!(
-                "🔄 Đang đồng bộ hội thoại 1-1 & nhóm ({}/{total_chunks} nhóm lô)…",
-                idx + 1
+                "🔄 Đang đồng bộ hội thoại 1-1 & nhóm ({completed_chunks}/{total_chunks} nhóm lô)…",
             ),
         );
-        tokio::time::sleep(Duration::from_millis(120)).await;
     }
 
-    // Phase 4: Sync Cloud & group conversations via `/api/cm/getrecentv2` + `/api/cm/getoldv2`
     let send2me_id = s
         .login
         .as_ref()
         .map(|l| l.send2me_id.clone())
         .unwrap_or_default();
-    let cm_targets: Vec<usize> = threads
+    let mut cm_targets: Vec<usize> = threads
         .iter()
         .enumerate()
         .filter(|(_, t)| {
@@ -2508,52 +2633,86 @@ where
         })
         .map(|(i, _)| i)
         .collect();
+    cm_targets.sort_by(|&a, &b| {
+        let a_cloud = threads[a].name.contains("Cloud của tôi")
+            || (!send2me_id.is_empty() && threads[a].id == send2me_id);
+        let b_cloud = threads[b].name.contains("Cloud của tôi")
+            || (!send2me_id.is_empty() && threads[b].id == send2me_id);
+        let a_ts = threads[a].messages.iter().map(|m| m.ts).max().unwrap_or(0);
+        let b_ts = threads[b].messages.iter().map(|m| m.ts).max().unwrap_or(0);
+        b_cloud.cmp(&a_cloud).then_with(|| b_ts.cmp(&a_ts))
+    });
     let total_cm = cm_targets.len().max(1);
-    for (pos, tidx) in cm_targets.into_iter().enumerate() {
+    let cm_jobs: Vec<(usize, String, String)> = cm_targets
+        .into_iter()
+        .map(|tidx| (tidx, threads[tidx].id.clone(), threads[tidx].name.clone()))
+        .collect();
+    let mut completed_cm = 0usize;
+    let mut phase4_stream = futures_util::stream::iter(cm_jobs.into_iter().map(
+        |(tidx, tid, tname)| async move {
+            let mut pages: Vec<serde_json::Value> = Vec::new();
+            let mut local_warnings: Vec<String> = Vec::new();
+            if PHONE_SYNC_CANCEL.load(Ordering::Relaxed) {
+                return (tidx, tname, pages, local_warnings);
+            }
+            let mut cursor = "0".to_string();
+            let mut is_old = false;
+            for page_idx in 0..PHASE4_MAX_PAGES {
+                if PHONE_SYNC_CANCEL.load(Ordering::Relaxed) {
+                    break;
+                }
+                match chat::get_cloud_messages(s, &tid, &cursor, is_old, PAGE).await {
+                    Ok(response) => {
+                        let (has_more, next_is_old, last_msg_id) =
+                            chat::parse_cloud_page_meta(&response);
+                        pages.push(response);
+                        if !has_more {
+                            break;
+                        }
+                        if let Some(oldest) = last_msg_id.filter(|id| !id.is_empty() && id != &cursor) {
+                            cursor = oldest;
+                            is_old = next_is_old;
+                        } else {
+                            if page_idx == 0 {
+                                local_warnings.push(
+                                    "Cloud/Nhóm: máy chủ báo còn lịch sử nhưng không có mốc phân trang"
+                                        .into(),
+                                );
+                            }
+                            break;
+                        }
+                    }
+                    Err(error) if chat::is_cloud_stop_retry(&error) => break,
+                    Err(error) => {
+                        local_warnings.push(format!(
+                            "Tải lịch sử Cloud/Nhóm: {}",
+                            sync_error_summary(&error)
+                        ));
+                        break;
+                    }
+                }
+            }
+            (tidx, tname, pages, local_warnings)
+        },
+    ))
+    .buffer_unordered(PHASE4_CONCURRENCY);
+    while let Some((tidx, tname, pages, local_warnings)) =
+        futures_util::StreamExt::next(&mut phase4_stream).await
+    {
         if PHONE_SYNC_CANCEL.load(Ordering::Relaxed) {
             let _ = chat::cancel_phone_sync(s, &pub_key).await;
             break;
         }
-        let (tid, tname) = {
-            let t = &threads[tidx];
-            (t.id.clone(), t.name.clone())
-        };
-        let frac = 0.70 + 0.25 * ((pos + 1) as f32 / total_cm as f32);
+        for resp in pages {
+            chat::merge_group_history(&mut threads[tidx], &resp);
+        }
+        warnings.extend(local_warnings);
+        completed_cm += 1;
+        let frac = 0.70 + 0.25 * (completed_cm as f32 / total_cm as f32);
         on_progress(
             frac,
-            format!("☁️ Đang đồng bộ lịch sử: {tname} ({}/{total_cm})…", pos + 1),
+            format!("☁️ Đang đồng bộ lịch sử: {tname} ({completed_cm}/{total_cm})…"),
         );
-        match chat::get_cloud_messages(s, &tid, "0", false, PAGE).await {
-            Ok(response) => {
-                chat::merge_group_history(&mut threads[tidx], &response);
-                let (has_more, is_old, last_msg_id) = chat::parse_cloud_page_meta(&response);
-                if has_more {
-                    if let Some(oldest) = last_msg_id.or_else(|| next_cursor(&threads[tidx], "")) {
-                        match chat::get_cloud_messages(s, &tid, &oldest, is_old, PAGE).await {
-                            Ok(old_response) => {
-                                chat::merge_group_history(&mut threads[tidx], &old_response);
-                            }
-                            Err(error) if chat::is_cloud_stop_retry(&error) => {}
-                            Err(error) => warnings.push(format!(
-                                "Tải trang lịch sử Cloud/Nhóm: {}",
-                                sync_error_summary(&error)
-                            )),
-                        }
-                    } else {
-                        warnings.push(
-                            "Cloud/Nhóm: máy chủ báo còn lịch sử nhưng không có mốc phân trang"
-                                .into(),
-                        );
-                    }
-                }
-            }
-            Err(error) if chat::is_cloud_stop_retry(&error) => {}
-            Err(error) => warnings.push(format!(
-                "Tải lịch sử Cloud/Nhóm: {}",
-                sync_error_summary(&error)
-            )),
-        }
-        tokio::time::sleep(Duration::from_millis(150)).await;
     }
 
     // Phase 5: Resolve contact/group display names, deduplicate, and persist to per-account SQLite & cache
@@ -4429,6 +4588,7 @@ fn decode_and_persist_sync_v2_plaintexts_blocking(
 
         let mut decoded_batch: Vec<(StoredMessage, u64)> = Vec::with_capacity(part.messages.len());
         let mut max_ts: i64 = 0;
+        let mut min_ts: i64 = 0;
         for rec in &part.messages {
             if let Some(sm) = sync2_message_to_stored_message(
                 rec,
@@ -4441,9 +4601,13 @@ fn decode_and_persist_sync_v2_plaintexts_blocking(
                 if sm.ts > max_ts {
                     max_ts = sm.ts;
                 }
+                if sm.ts > 0 && (min_ts == 0 || sm.ts < min_ts) {
+                    min_ts = sm.ts;
+                }
                 decoded_batch.push((sm, rec.client_id));
             }
         }
+        record_stage0_partition_stat(&part.id, part.messages.len(), min_ts);
 
         let cached_ref = cached_threads.iter().find(|t| cached_matches(t));
         backfill_sync2_partition_quotes(&mut decoded_batch, cached_ref);

@@ -5,6 +5,21 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-18
+
+### Tính năng mới & Giao diện
+
+- **Thanh Tin nhắn đã ghim giống Zalo ngay dưới thanh tiêu đề hội thoại:** Hiển thị tin ghim mới nhất, bấm trực tiếp để nhảy tới tin nhắn trong đoạn chat, hỗ trợ nút **`+N ghim ▾`** mở danh sách toàn bộ tin ghim và menu **`...`** để đi tới hoặc bỏ ghim (đồng bộ lên máy chủ Zalo).
+- **Chuyển hội thoại/nhóm giữa mục Ưu tiên ↔ Khác mọi nơi:** Luôn hiển thị tùy chọn **Chuyển sang mục Khác / Chuyển về mục Ưu tiên** ở cả menu chuột phải danh sách hội thoại lẫn bảng Thông tin bên phải, tự động kích hoạt chế độ chia hộp thư Ưu tiên/Khác ngay khi dùng.
+
+### Hiệu năng & Sửa lỗi đồng bộ
+
+- **Sửa lỗi thiếu tin nhắn đã gửi/nhận trên Zalo điện thoại sau khi đồng bộ:** Khi bấm đồng bộ từ điện thoại hoặc khi hội thoại chỉ mới có tin xem trước (`< 20` tin trong SQLite), Sync V2 luôn yêu cầu đầy đủ từ `from = 0` thay vì bỏ qua lịch sử cũ theo `max_ts + 1`.
+- **Tăng tốc đồng bộ tin nhắn ~4–6×:**
+  - Loại bỏ tải trùng 2 lần giữa Stage 0 và Stage 1 bằng cách bỏ qua hội thoại đã đủ tin ở Stage 0 và thu hẹp mốc `to = oldest_ts - 1` cho hội thoại nhiều tin; tăng ngưỡng chịu lỗi timeout chunk lên 4 lần.
+  - Song song hóa Phase 3 (`get_last_msgs`, 4 lô cùng lúc) và Phase 4 (`get_cloud_messages`, 6 nhóm/Cloud cùng lúc, ưu tiên Cloud và nhóm hoạt động gần nhất trước, tải sâu tối đa 4 trang = 200 tin/nhóm).
+  - Rút ngắn độ trễ phân trang cuộn lịch sử từ `400ms` xuống `80ms` và gom ghi SQLite theo lô tránh ghi đè `O(N²)`.
+
 ## [0.3.2] - 2026-12-18
 
 ### Tính năng mới & Giao diện

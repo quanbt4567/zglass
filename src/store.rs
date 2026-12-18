@@ -3145,6 +3145,31 @@ impl MessageStore {
         Ok(out)
     }
 
+    /// Return per-thread `(message_count, min_ts, max_ts)` across stored rows with `ts > 0`.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite query fails.
+    pub fn thread_sync_stats(
+        &self,
+    ) -> Result<std::collections::HashMap<String, (usize, i64, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT thread_id, COUNT(*), MIN(ts), MAX(ts) FROM messages WHERE ts > 0 GROUP BY thread_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?.max(0) as usize,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows.flatten() {
+            out.insert(row.0, (row.1, row.2, row.3));
+        }
+        Ok(out)
+    }
+
     /// Id of the oldest stored server message in a thread, where a history sync resumes from.
     /// Local ids (`out_*`, `{thread}_{ts}`) and `"0"` are skipped: the server rejects them as cursors.
     pub fn oldest_msg_id(&self, thread_id: &str) -> Option<String> {

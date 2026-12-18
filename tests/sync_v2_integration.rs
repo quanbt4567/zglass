@@ -1570,3 +1570,91 @@ fn discovery_socket_close_retries_within_bounds_then_falls_back_or_continues() {
         DiscoveryPageFailureKind::Fatal
     );
 }
+
+#[test]
+fn sync_v2_initial_queries_never_skip_older_history_for_preview_stub_or_manual_sync() {
+    use std::collections::HashMap;
+    use zalo_rust::history_sync::{build_sync_v2_initial_queries, SyncV2PartitionTarget};
+
+    let targets = vec![
+        SyncV2PartitionTarget {
+            partition: "oneone/P_STUB".into(),
+            thread_id: "1001".into(),
+            remote_last_ts: 1_797_576_000_000,
+        },
+        SyncV2PartitionTarget {
+            partition: "oneone/P_POPULATED_UPTODATE".into(),
+            thread_id: "1002".into(),
+            remote_last_ts: 1_797_576_000_000,
+        },
+        SyncV2PartitionTarget {
+            partition: "oneone/P_POPULATED_NEW".into(),
+            thread_id: "1003".into(),
+            remote_last_ts: 1_797_580_000_000,
+        },
+    ];
+    let mut local_stats: HashMap<String, (usize, i64, i64)> = HashMap::new();
+    // Only 1 preview message stored locally at today's timestamp -> MUST still fetch from=0!
+    local_stats.insert("1001".into(), (1, 1_797_576_000_000, 1_797_576_000_000));
+    // Populated thread (>= 20 messages) already up to date with remote_last_ts
+    local_stats.insert("1002".into(), (50, 1_790_000_000_000, 1_797_576_000_000));
+    // Populated thread with newer messages on phone
+    local_stats.insert("1003".into(), (50, 1_790_000_000_000, 1_797_576_000_000));
+
+    // Background incremental sync: stub fetches from=0, up-to-date populated is skipped, newer populated is incremental.
+    let (bg_preview, bg_full) = build_sync_v2_initial_queries(&targets, &local_stats, false);
+    assert_eq!(bg_preview.len(), 2);
+    assert_eq!(bg_full.len(), 2);
+    assert_eq!(bg_preview[0].partition, "oneone/P_STUB");
+    assert_eq!(bg_preview[0].from, 0);
+    assert_eq!(bg_preview[1].partition, "oneone/P_POPULATED_NEW");
+    assert_eq!(bg_preview[1].from, 1_797_576_000_001);
+
+    // Explicit manual phone sync: ALL threads request from=0 so no historical gaps remain.
+    let (man_preview, man_full) = build_sync_v2_initial_queries(&targets, &local_stats, true);
+    assert_eq!(man_preview.len(), 3);
+    assert_eq!(man_full.len(), 3);
+    assert!(man_preview.iter().all(|q| q.from == 0));
+    assert!(man_full.iter().all(|q| q.from == 0));
+}
+
+#[test]
+fn stage1_filter_skips_completed_preview_partitions_and_narrows_deep_threads() {
+    use std::collections::{HashMap, HashSet};
+    use zalo_rust::chat::{Sync2QuerySpec, SYNC2_MAX_TS_RANGE_END};
+    use zalo_rust::history_sync::filter_stage1_queries_after_preview;
+
+    let full_queries = vec![
+        Sync2QuerySpec {
+            partition: "oneone/EMPTY_502".into(),
+            from: 0,
+            to: SYNC2_MAX_TS_RANGE_END,
+            limit: 100_000,
+        },
+        Sync2QuerySpec {
+            partition: "oneone/SMALL_CHAT".into(),
+            from: 0,
+            to: SYNC2_MAX_TS_RANGE_END,
+            limit: 100_000,
+        },
+        Sync2QuerySpec {
+            partition: "oneone/DEEP_CHAT".into(),
+            from: 0,
+            to: SYNC2_MAX_TS_RANGE_END,
+            limit: 100_000,
+        },
+    ];
+    let mut empty_502 = HashSet::new();
+    empty_502.insert("oneone/EMPTY_502".to_string());
+    let mut stage0_stats = HashMap::new();
+    // Returned 3 < 20 messages in Stage 0 -> already complete, skip Stage 1!
+    stage0_stats.insert("oneone/SMALL_CHAT".to_string(), (3usize, 1_797_500_000_000i64));
+    // Returned 20 messages in Stage 0 -> Stage 1 should only fetch older messages (< oldest_ts).
+    stage0_stats.insert("oneone/DEEP_CHAT".to_string(), (20usize, 1_797_550_000_000i64));
+
+    let stage1 = filter_stage1_queries_after_preview(&full_queries, &empty_502, &stage0_stats);
+    assert_eq!(stage1.len(), 1);
+    assert_eq!(stage1[0].partition, "oneone/DEEP_CHAT");
+    assert_eq!(stage1[0].from, 0);
+    assert_eq!(stage1[0].to, 1_797_549_999_999);
+}

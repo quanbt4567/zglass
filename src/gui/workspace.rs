@@ -2671,7 +2671,7 @@ impl ZaloGuiApp {
                                     ui.close_menu();
                                 }
 
-                                if self.settings.split_priority_inbox && !is_hidden {
+                                if !is_hidden && !tid_cl.is_empty() && !tname_cl.contains("Cloud của tôi") {
                                     let archive_label = if is_archived_now {
                                         "Chuyển sang mục Ưu tiên"
                                     } else {
@@ -3194,6 +3194,10 @@ impl ZaloGuiApp {
                             }
                         }
                         ThreadCtxAction::ToggleArchive(tid, is_group, archive) => {
+                            if archive && !self.settings.split_priority_inbox {
+                                self.settings.split_priority_inbox = true;
+                                self.on_split_priority_inbox_toggled(true, false);
+                            }
                             let (previous_archived, op_seq) =
                                 self.begin_archived_thread_toggle(&tid, is_group, archive);
                             if archive {
@@ -4433,6 +4437,78 @@ impl ZaloGuiApp {
                                             }
                                         }
                                     });
+                                    if !d_is_cloud && !d_is_self && !self.settings.hidden_threads.contains(d_id) {
+                                        let is_in_other = self.is_thread_archived(d_id, d_is_group);
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(pad_x);
+                                            let lbl = if is_in_other {
+                                                format!("{} Chuyển về mục Ưu tiên", lucide::FOLDER_OPEN)
+                                            } else {
+                                                format!("{} Chuyển sang mục Khác", lucide::FOLDER_OPEN)
+                                            };
+                                            if ui
+                                                .add_sized(
+                                                    Vec2::new(content_w, 28.0),
+                                                    egui::Button::new(
+                                                        RichText::new(lbl)
+                                                            .size(11.0)
+                                                            .color(if is_in_other {
+                                                                pal.primary_hover
+                                                            } else {
+                                                                pal.text_primary
+                                                            }),
+                                                    )
+                                                    .fill(if is_in_other {
+                                                        pal.soft_tint(pal.primary)
+                                                    } else {
+                                                        pal.bg_elevated
+                                                    })
+                                                    .stroke(Stroke::new(
+                                                        1.0_f32,
+                                                        if is_in_other {
+                                                            pal.soft_stroke(pal.primary)
+                                                        } else {
+                                                            pal.border
+                                                        },
+                                                    ))
+                                                    .rounding(Rounding::same(8.0)),
+                                                )
+                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                .on_hover_text(if is_in_other {
+                                                    "Đưa hội thoại này trở lại danh sách Ưu tiên"
+                                                } else {
+                                                    "Chuyển hội thoại này sang mục Khác (ít ưu tiên)"
+                                                })
+                                                .clicked()
+                                            {
+                                                let target_archive = !is_in_other;
+                                                if target_archive && !self.settings.split_priority_inbox {
+                                                    self.settings.split_priority_inbox = true;
+                                                    self.on_split_priority_inbox_toggled(true, false);
+                                                }
+                                                let (prev_arch, op_seq) =
+                                                    self.begin_archived_thread_toggle(d_id, d_is_group, target_archive);
+                                                self.show_toast(if target_archive {
+                                                    "Đã chuyển sang mục Khác"
+                                                } else {
+                                                    "Đã chuyển về mục Ưu tiên"
+                                                });
+                                                if let Some(tx) = WORKER_TX.get() {
+                                                    let _ = tx.send(WorkerCmd::UpdateArchivedThread {
+                                                        uin: self.user_uin.clone(),
+                                                        activation_gen: crate::account_manager::account_epoch(),
+                                                        thread_id: d_id.clone(),
+                                                        is_group: d_is_group,
+                                                        archive: target_archive,
+                                                        previous_archived: prev_arch,
+                                                        version: self.archived_state.version,
+                                                        op_seq,
+                                                    });
+                                                }
+                                            }
+                                        });
+                                    }
                                     ui.add_space(12.0);
                                 });
 
@@ -8130,50 +8206,275 @@ impl ZaloGuiApp {
                                 }
                             });
                     }
-                    // 1b. Pinned Message Banner (hidden: parked until server sync is fully supported to avoid mock display)
-                    let pinned_msg_info: Option<(usize, String, String)> = None;
+                    let pinned_list: Vec<(usize, String, String, String, String)> = self
+                        .threads
+                        .get(self.selected_thread_index)
+                        .map(|t| {
+                            t.messages
+                                .iter()
+                                .enumerate()
+                                .rev()
+                                .filter(|(_, m)| m.is_pinned)
+                                .map(|(i, m)| {
+                                    let flat = m.text.replace('\n', " ");
+                                    let trimmed = flat.trim();
+                                    let shown = if trimmed.is_empty() {
+                                        "[Đính kèm]".to_string()
+                                    } else {
+                                        trimmed.to_string()
+                                    };
+                                    (i, m.id.clone(), m.sender.clone(), shown, m.time.clone())
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
 
                     let mut unpin_idx: Option<usize> = None;
-                    if let Some((pidx, psender, ptext)) = pinned_msg_info {
+                    let mut jump_to_pinned_id: Option<String> = None;
+                    if let Some((top_idx, top_id, top_sender, top_text, top_time)) =
+                        pinned_list.first()
+                    {
+                        let pin_exp_id = Id::new(("chat_pin_bar_expanded", thread_id.as_str()));
+                        let mut pin_expanded: bool = ui
+                            .ctx()
+                            .data(|d| d.get_temp(pin_exp_id))
+                            .unwrap_or(false);
+                        let pin_bar_fill = if pal.is_glass {
+                            if pal.is_dark {
+                                Color32::from_rgba_unmultiplied(24, 32, 48, 175)
+                            } else {
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 195)
+                            }
+                        } else {
+                            pal.bg_elevated
+                        };
+                        let pin_bar_stroke = if pal.is_glass {
+                            pal.glass_rim_edge
+                        } else {
+                            pal.border
+                        };
                         egui::Frame::none()
-                            .fill(pal.bg_elevated)
-                            .stroke(Stroke::new(1.0_f32, pal.primary.linear_multiply(0.4)))
+                            .fill(pin_bar_fill)
+                            .stroke(Stroke::new(1.0_f32, pin_bar_stroke))
                             .inner_margin(Margin::symmetric(14.0, 7.0))
                             .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!("{} Tin ghim:", lucide::PIN))
-                                            .size(12.5)
-                                            .color(pal.primary)
-                                            .strong(),
+                                    let (ic_r, _) =
+                                        ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+                                    ui.painter().circle_filled(
+                                        ic_r.center(),
+                                        13.0,
+                                        pal.soft_tint(pal.primary),
                                     );
-                                    ui.label(
-                                        RichText::new(format!("{psender}: {ptext}"))
-                                            .size(12.5)
-                                            .color(pal.text_primary),
+                                    draw_lucide_icon(
+                                        ui.painter(),
+                                        ic_r.center(),
+                                        lucide::PIN,
+                                        13.0,
+                                        pal.primary_hover,
                                     );
+                                    ui.add_space(4.0);
+                                    let right_reserve =
+                                        if pinned_list.len() > 1 { 126.0 } else { 42.0 };
+                                    let text_w =
+                                        (ui.available_width() - right_reserve).max(90.0);
+                                    let text_resp = ui
+                                        .allocate_ui_with_layout(
+                                            Vec2::new(text_w, 30.0),
+                                            Layout::top_down(Align::LEFT),
+                                            |ui| {
+                                                ui.spacing_mut().item_spacing.y = 1.0;
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Tin nhắn đã ghim · {top_time}"
+                                                    ))
+                                                    .size(11.0)
+                                                    .color(pal.primary_hover)
+                                                    .strong(),
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!(
+                                                            "{}: {}",
+                                                            truncate_chars(top_sender, 18),
+                                                            truncate_chars(top_text, 64)
+                                                        ))
+                                                        .size(12.2)
+                                                        .color(pal.text_primary),
+                                                    )
+                                                    .truncate()
+                                                    .selectable(false),
+                                                );
+                                            },
+                                        )
+                                        .response
+                                        .interact(Sense::click())
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .on_hover_text("Bấm để nhảy tới tin nhắn đã ghim");
+                                    if text_resp.clicked() {
+                                        jump_to_pinned_id = Some(top_id.clone());
+                                    }
+
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui
-                                            .small_button(format!("Bỏ ghim {}", lucide::X))
-                                            .on_hover_cursor(CursorIcon::PointingHand)
-                                            .clicked()
-                                        {
-                                            unpin_idx = Some(pidx);
+                                        ui.menu_button(
+                                            RichText::new("...")
+                                                .size(13.0)
+                                                .strong()
+                                                .color(pal.text_secondary),
+                                            |ui| {
+                                                style_context_menu(ui, pal, 168.0);
+                                                if context_menu_item(
+                                                    ui,
+                                                    Some(lucide::PIN),
+                                                    "Đi tới tin nhắn",
+                                                    pal,
+                                                    false,
+                                                )
+                                                .clicked()
+                                                {
+                                                    jump_to_pinned_id = Some(top_id.clone());
+                                                    ui.close_menu();
+                                                }
+                                                if context_menu_item(
+                                                    ui,
+                                                    Some(lucide::X),
+                                                    "Bỏ ghim tin nhắn",
+                                                    pal,
+                                                    true,
+                                                )
+                                                .clicked()
+                                                {
+                                                    unpin_idx = Some(*top_idx);
+                                                    ui.close_menu();
+                                                }
+                                            },
+                                        );
+                                        if pinned_list.len() > 1 {
+                                            let extra_lbl = format!(
+                                                "+{} ghim {}",
+                                                pinned_list.len() - 1,
+                                                if pin_expanded {
+                                                    lucide::CHEVRON_UP
+                                                } else {
+                                                    lucide::CHEVRON_DOWN
+                                                }
+                                            );
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(extra_lbl)
+                                                            .size(11.2)
+                                                            .color(pal.text_primary),
+                                                    )
+                                                    .fill(pal.bg_input)
+                                                    .stroke(Stroke::new(1.0_f32, pal.border))
+                                                    .rounding(Rounding::same(12.0)),
+                                                )
+                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                pin_expanded = !pin_expanded;
+                                                ui.ctx().data_mut(|d| {
+                                                    d.insert_temp(pin_exp_id, pin_expanded)
+                                                });
+                                            }
                                         }
                                     });
                                 });
+
+                                if pin_expanded && pinned_list.len() > 1 {
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    ui.add_space(4.0);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt(("chat_pin_bar_list", thread_id.as_str()))
+                                        .max_height(148.0)
+                                        .auto_shrink([false, true])
+                                        .show(ui, |ui| {
+                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                            for (pidx, pmid, psender, ptext, ptime) in
+                                                pinned_list.iter().skip(1)
+                                            {
+                                                ui.horizontal(|ui| {
+                                                    let row_w =
+                                                        (ui.available_width() - 32.0).max(80.0);
+                                                    let r_resp = ui
+                                                        .add_sized(
+                                                            Vec2::new(row_w, 24.0),
+                                                            egui::Button::new(
+                                                                RichText::new(format!(
+                                                                    "{} {} · {}: {}",
+                                                                    lucide::PIN,
+                                                                    truncate_chars(psender, 14),
+                                                                    ptime,
+                                                                    truncate_chars(ptext, 54)
+                                                                ))
+                                                                .size(11.8)
+                                                                .color(pal.text_primary),
+                                                            )
+                                                            .fill(Color32::TRANSPARENT)
+                                                            .frame(false),
+                                                        )
+                                                        .on_hover_cursor(CursorIcon::PointingHand);
+                                                    if r_resp.clicked() {
+                                                        jump_to_pinned_id = Some(pmid.clone());
+                                                    }
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new(
+                                                                        RichText::new(lucide::X)
+                                                                            .size(11.0)
+                                                                            .color(pal.text_muted),
+                                                                    )
+                                                                    .fill(Color32::TRANSPARENT)
+                                                                    .frame(false),
+                                                                )
+                                                                .on_hover_cursor(
+                                                                    CursorIcon::PointingHand,
+                                                                )
+                                                                .on_hover_text("Bỏ ghim tin này")
+                                                                .clicked()
+                                                            {
+                                                                unpin_idx = Some(*pidx);
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                            }
+                                        });
+                                }
                             });
                     }
+                    if let Some(pmid) = jump_to_pinned_id {
+                        self.group_jump_pending = Some((thread_id.clone(), pmid));
+                    }
                     if let Some(uidx) = unpin_idx {
-                        if let Some(real) = self
+                        let unpin_msg = self
                             .threads
                             .get_mut(self.selected_thread_index)
                             .and_then(|t| t.messages.get_mut(uidx))
-                        {
-                            real.is_pinned = false;
+                            .map(|real| {
+                                real.is_pinned = false;
+                                let topic_id = real.board_topic_id.clone();
+                                (real.clone(), topic_id)
+                            });
+                        if let Some((msg_clone, topic_id)) = unpin_msg {
+                            if let Some(tx) = WORKER_TX.get() {
+                                let _ = tx.send(WorkerCmd::PinMessage {
+                                    thread_id: thread_id.clone(),
+                                    is_group,
+                                    msg: msg_clone,
+                                    pin: false,
+                                    topic_id,
+                                });
+                            }
                         }
                         self.persist_threads_async();
-                        self.status_msg = "Đã bỏ ghim tin nhắn".into();
+                        self.show_toast("Đã bỏ ghim tin nhắn");
                     }
 
                     // 1c-0. GitHub Release Update Available Notification Banner
