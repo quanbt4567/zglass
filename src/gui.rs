@@ -4611,7 +4611,31 @@ impl ZaloGuiApp {
         });
     }
 
-    /// Load and cache a local wallpaper image as a GPU texture (downscaled to max 1920px to keep RAM/VRAM low).
+    /// Curated built-in Liquid Glass wallpapers (dark-center optical waves designed for crisp text contrast).
+    pub(super) const BUILTIN_LIQUID_WALLPAPERS: [(&'static str, &'static str, &'static [u8]); 4] = [
+        (
+            "builtin:sapphire",
+            "Biển Đêm Sapphire",
+            include_bytes!("../assets/wallpapers/sapphire.jpg"),
+        ),
+        (
+            "builtin:aurora",
+            "Cực Quang Băng",
+            include_bytes!("../assets/wallpapers/aurora.jpg"),
+        ),
+        (
+            "builtin:emerald",
+            "Rừng Sương Ngọc",
+            include_bytes!("../assets/wallpapers/emerald.jpg"),
+        ),
+        (
+            "builtin:dusk",
+            "Hoàng Hôn Tím",
+            include_bytes!("../assets/wallpapers/dusk.jpg"),
+        ),
+    ];
+
+    /// Load and cache a local or built-in wallpaper image as a GPU texture (downscaled to max 1920px to keep RAM/VRAM low).
     pub(super) fn resolve_local_wallpaper_texture(
         &mut self,
         ctx: &egui::Context,
@@ -4624,8 +4648,15 @@ impl ZaloGuiApp {
         if let Some(cached) = self.wallpaper_textures.get(clean) {
             return cached.clone();
         }
-        let tex = std::fs::read(clean)
-            .ok()
+        let raw_bytes: Option<Vec<u8>> = if clean.starts_with("builtin:") {
+            Self::BUILTIN_LIQUID_WALLPAPERS
+                .iter()
+                .find(|(k, _, _)| *k == clean)
+                .map(|(_, _, bytes)| bytes.to_vec())
+        } else {
+            std::fs::read(clean).ok()
+        };
+        let tex = raw_bytes
             .and_then(|bytes| image::load_from_memory(&bytes).ok())
             .map(|img| {
                 let resized = if img.width() > 1920 || img.height() > 1920 {
@@ -12372,7 +12403,7 @@ fn default_scroll_speed() -> f32 {
 }
 
 fn default_wallpaper_dim() -> f32 {
-    0.45
+    0.36
 }
 
 pub(super) fn resolve_dark_mode(theme_mode: &str, ctx: &egui::Context) -> bool {

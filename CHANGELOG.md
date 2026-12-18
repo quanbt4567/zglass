@@ -5,6 +5,12 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-18
+
+### Bộ hình nền Liquid Glass tích hợp sẵn
+
+- **Tích hợp sẵn 4 hình nền Liquid Glass thiết kế riêng (không che chữ):** *Biển Đêm Sapphire*, *Cực Quang Băng*, *Rừng Sương Ngọc* và *Hoàng Hôn Tím* ngay trong `Cài đặt → Giao diện → Hình nền cho tất cả đoạn chat`. Dải kính khúc xạ ôm viền ngoài, vùng giữa tối dịu giúp chữ và bong bóng tin nhắn luôn rõ nét, áp dụng đồng loạt cho mọi đoạn chat chỉ bằng 1 chạm mà không cần tìm tải ảnh ngoài.
+
 ## [0.3.6] - 2026-12-18
 
 ### Hình nền cho tất cả đoạn chat

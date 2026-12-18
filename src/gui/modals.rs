@@ -5594,12 +5594,21 @@ impl ZaloGuiApp {
                                                             )
                                                         }
                                                     };
-                                                    let short_name =
-                                                        std::path::Path::new(&global_wp)
-                                                            .file_name()
-                                                            .and_then(|n| n.to_str())
-                                                            .map(|s| s.to_string())
-                                                            .unwrap_or_else(|| global_wp.clone());
+                                                    let short_name = Self::BUILTIN_LIQUID_WALLPAPERS
+                                                        .iter()
+                                                        .find(|(k, _, _)| *k == global_wp.as_str())
+                                                        .map(|(_, label, _)| {
+                                                            format!("Liquid Glass · {label}")
+                                                        })
+                                                        .unwrap_or_else(|| {
+                                                            std::path::Path::new(&global_wp)
+                                                                .file_name()
+                                                                .and_then(|n| n.to_str())
+                                                                .map(|s| s.to_string())
+                                                                .unwrap_or_else(|| {
+                                                                    global_wp.clone()
+                                                                })
+                                                        });
                                                     ui.horizontal(|ui| {
                                                         ui.spacing_mut().item_spacing.x = 12.0;
                                                         let thumb_sz = Vec2::new(92.0, 56.0);
@@ -5661,6 +5670,108 @@ impl ZaloGuiApp {
                                                     });
                                                     ui.add_space(8.0);
                                                 }
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    RichText::new("Bộ hình nền Liquid Glass có sẵn (dịu giữa, không che chữ)")
+                                                        .size(11.6)
+                                                        .color(pal.text_secondary),
+                                                );
+                                                ui.add_space(6.0);
+                                                let mut pick_builtin_wp: Option<(&'static str, &'static str)> =
+                                                    None;
+                                                let tile_w = ((card_w - 24.0) / 4.0).clamp(96.0_f32, 150.0_f32);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                                                    for (key, label, _) in
+                                                        Self::BUILTIN_LIQUID_WALLPAPERS
+                                                    {
+                                                        let is_sel = global_wp == key;
+                                                        let tex = self
+                                                            .resolve_local_wallpaper_texture(
+                                                                ctx, key,
+                                                            );
+                                                        let tile_sz = Vec2::new(tile_w, 72.0);
+                                                        let (rect, resp) = ui.allocate_exact_size(
+                                                            tile_sz,
+                                                            Sense::click(),
+                                                        );
+                                                        let resp = resp.on_hover_cursor(
+                                                            CursorIcon::PointingHand,
+                                                        );
+                                                        ui.painter().rect_filled(
+                                                            rect,
+                                                            Rounding::same(10.0),
+                                                            pal.bg_input_track,
+                                                        );
+                                                        if let Some(ref t) = tex {
+                                                            let ts = t.size_vec2();
+                                                            if ts.x > 0.0 && ts.y > 0.0 {
+                                                                let uv = super::messages::cover_uv_for(
+                                                                    ts.x,
+                                                                    ts.y,
+                                                                    tile_sz.x / tile_sz.y,
+                                                                );
+                                                                ui.painter().image(
+                                                                    t.id(),
+                                                                    rect,
+                                                                    uv,
+                                                                    Color32::WHITE,
+                                                                );
+                                                            }
+                                                        }
+                                                        let bar_rect = Rect::from_min_max(
+                                                            Pos2::new(rect.left(), rect.bottom() - 22.0),
+                                                            rect.max,
+                                                        );
+                                                        ui.painter().rect_filled(
+                                                            bar_rect,
+                                                            Rounding {
+                                                                nw: 0.0,
+                                                                ne: 0.0,
+                                                                sw: 10.0,
+                                                                se: 10.0,
+                                                            },
+                                                            Color32::from_rgba_unmultiplied(
+                                                                6, 10, 20, 185,
+                                                            ),
+                                                        );
+                                                        ui.painter().text(
+                                                            Pos2::new(
+                                                                rect.left() + 8.0,
+                                                                bar_rect.center().y,
+                                                            ),
+                                                            egui::Align2::LEFT_CENTER,
+                                                            label,
+                                                            FontId::proportional(10.5),
+                                                            Color32::from_rgb(240, 246, 255),
+                                                        );
+                                                        let border_stroke = if is_sel {
+                                                            Stroke::new(2.0_f32, pal.primary)
+                                                        } else if resp.hovered() {
+                                                            Stroke::new(1.5_f32, pal.primary_hover)
+                                                        } else {
+                                                            Stroke::new(1.0_f32, pal.border)
+                                                        };
+                                                        ui.painter().rect_stroke(
+                                                            rect,
+                                                            Rounding::same(10.0),
+                                                            border_stroke,
+                                                        );
+                                                        if resp.clicked() {
+                                                            pick_builtin_wp = Some((key, label));
+                                                        }
+                                                    }
+                                                });
+                                                if let Some((key, label)) = pick_builtin_wp {
+                                                    self.settings.global_wallpaper_path =
+                                                        key.to_string();
+                                                    self.settings.chat_wallpapers.clear();
+                                                    self.settings.save();
+                                                    self.show_toast(format!(
+                                                        "Đã áp dụng hình nền Liquid Glass «{label}» cho tất cả đoạn chat"
+                                                    ));
+                                                }
+                                                ui.add_space(10.0);
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                                                     if settings_btn_primary(
