@@ -2,7 +2,7 @@
 
 **[Tiếng Việt](README.md)** · **[English](docs/i18n/README_EN.md)** · **[한국어](docs/i18n/README_KO.md)** · **[日本語](docs/i18n/README_JA.md)** · **[简体中文](docs/i18n/README_ZH.md)**
 
-[![Website](https://img.shields.io/badge/website-zglass.quanbt.dev-0068FF.svg)](https://zglass.quanbt.dev/)
+[![Website](https://img.shields.io/badge/website-zglass--web.vercel.app-0068FF.svg)](https://zglass-web.vercel.app/)
 [![Release](https://img.shields.io/github/v/release/quanbt4567/zglass?label=release)](https://github.com/quanbt4567/zglass/releases)
 [![CI & Release](https://github.com/quanbt4567/zglass/actions/workflows/ci-release.yml/badge.svg)](https://github.com/quanbt4567/zglass/actions/workflows/ci-release.yml)
 [![Rust](https://img.shields.io/badge/rust-stable-orange.svg)](https://www.rust-lang.org/)
@@ -11,7 +11,7 @@
 
 Client Zalo Desktop thuần **Rust** (`eframe`/`egui` + `ratatui`), kết nối trực tiếp API & WebSocket của Zalo Web/PC — **không Electron, không Chromium, không Node.js**.
 
-- **Tải nhanh:** [Website](https://zglass.quanbt.dev/) · [GitHub Releases](https://github.com/quanbt4567/zglass/releases) · [Hướng dẫn cài đặt](docs/CAI_DAT.md)
+- **Tải nhanh:** [Website](https://zglass-web.vercel.app/) · [GitHub Releases](https://github.com/quanbt4567/zglass/releases) · [Hướng dẫn cài đặt](docs/CAI_DAT.md)
 - **Tra cứu trước khi mở Issue:** [Tính năng & giới hạn](docs/TINH_NANG.md) · [Lỗi đã biết](docs/DA_BIET.md) · [Xử lý sự cố](docs/KHAC_PHUC_SU_CO.md)
 
 ![Cảnh báo miễn trừ trách nhiệm & sở hữu trí tuệ](docs/assets/warning-vi.svg)
@@ -30,7 +30,7 @@ Client Zalo Desktop thuần **Rust** (`eframe`/`egui` + `ratatui`), kết nối 
   - Đổi tên binary từ `ctdozlite` thành `zglass`
   - Thêm crate native video codec và ingress cho gọi video
   - Cập nhật GitHub repo: `quanbt4567/zglass`
-  - Website mới: `zglass.quanbt.dev`
+  - Website chính thức: https://zglass-web.vercel.app/
   - Đổi tên các file, class, và references trong source code
 
 ## ⚡ Hiệu năng thực tế
