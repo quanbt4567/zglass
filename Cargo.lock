@@ -7255,7 +7255,7 @@ dependencies = [
 
 [[package]]
 name = "zglass"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm",

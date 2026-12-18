@@ -5,6 +5,14 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.3.10] - 2026-12-18
+
+### Pop-up Hướng dẫn sử dụng nhanh (Onboarding Tour)
+
+- **Tự động mở Pop-up Hướng dẫn nhanh 5 bước cho người dùng mới sau khi đăng nhập:** Chỉ rõ từng biểu tượng cần bấm (`✨` AI Toàn Cục, `🔄` Đồng bộ điện thoại, `i` Bảng tin nhóm 4 tab, `⋯`/chuột phải Copy ảnh thật & Xem tin gốc, `⚙` Khóa PIN & Cập nhật) kèm nút mở nhanh từng mục tương ứng và phím tắt `←` / `→` / `Esc`.
+- **Nút `?` mở lại hướng dẫn bất kỳ lúc nào:** Gắn ngay trên thanh điều hướng bên trái (và trong menu Avatar tài khoản); lưu trạng thái đã xem (`onboarding_seen_version`) để không làm phiền các lần mở sau.
+- **Tăng cường bảo mật cục bộ:** So sánh `Bearer` token hằng thời gian, chặn request cross-origin (`Origin`/`OPTIONS`) trên REST/MCP server và siết giới hạn độ sâu/bộ nhớ cho Rhai script.
+
 ## [0.3.9] - 2026-12-18
 
 ### Trợ lý AI Toàn Cục, Bảng tin nhóm 4 tab, Tác vụ nhanh File/Link/Ảnh & Sao chép ảnh thật

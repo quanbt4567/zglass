@@ -378,6 +378,7 @@ impl ZaloGuiApp {
             ctx.request_repaint();
         }
         let left_rail_w = if is_narrow_w { 52.0 } else { 62.0 };
+        self.maybe_open_first_run_onboarding();
 
         let active_wp_meta = self
             .threads
@@ -827,8 +828,53 @@ impl ZaloGuiApp {
                     }
 
                     // Push bottom actions to the bottom of the Left Rail
-                    let rem_h = (ui.available_height() - 100.0).max(12.0);
+                    let rem_h = (ui.available_height() - 144.0).max(12.0);
                     ui.add_space(rem_h);
+
+                    let (help_rect, help_resp) =
+                        ui.allocate_exact_size(Vec2::new(40.0, 40.0), Sense::click());
+                    if self.onboarding_modal_open {
+                        ui.painter().rect_filled(
+                            help_rect,
+                            Rounding::same(11.0),
+                            pal.primary.linear_multiply(0.18),
+                        );
+                    } else if help_resp.hovered() {
+                        ui.painter()
+                            .rect_filled(help_rect, Rounding::same(11.0), pal.bg_hover);
+                    }
+                    ui.painter().circle_stroke(
+                        help_rect.center(),
+                        10.0,
+                        Stroke::new(
+                            1.5_f32,
+                            if self.onboarding_modal_open || help_resp.hovered() {
+                                pal.primary_hover
+                            } else {
+                                pal.text_secondary
+                            },
+                        ),
+                    );
+                    ui.painter().text(
+                        help_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "?",
+                        FontId::proportional(13.0),
+                        if self.onboarding_modal_open || help_resp.hovered() {
+                            pal.primary_hover
+                        } else {
+                            pal.text_secondary
+                        },
+                    );
+                    if help_resp
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text("Hướng dẫn sử dụng nhanh ZGlass")
+                        .clicked()
+                    {
+                        self.onboarding_modal_open = !self.onboarding_modal_open;
+                        self.onboarding_step = 0;
+                    }
+                    ui.add_space(4.0);
 
                     // Bottom Action 1: Sync Center Popover Trigger
                     let (sync_rect, sync_resp) =
@@ -1030,6 +1076,7 @@ impl ZaloGuiApp {
             self.render_phone_lookup_modal(ctx, pal);
             self.render_settings_modal(ctx, pal);
             self.render_hidden_pin_modal(ctx, pal);
+            self.render_onboarding_modal(ctx, pal);
             return;
         }
         if self.feed_modal_open {
@@ -1050,6 +1097,7 @@ impl ZaloGuiApp {
             self.render_phone_lookup_modal(ctx, pal);
             self.render_settings_modal(ctx, pal);
             self.render_hidden_pin_modal(ctx, pal);
+            self.render_onboarding_modal(ctx, pal);
             return;
         }
         if self.ai_tab_open {
@@ -1070,6 +1118,7 @@ impl ZaloGuiApp {
             self.render_phone_lookup_modal(ctx, pal);
             self.render_settings_modal(ctx, pal);
             self.render_hidden_pin_modal(ctx, pal);
+            self.render_onboarding_modal(ctx, pal);
             return;
         }
         // 2. CONVERSATION LIST SIDEBAR (Responsive width, auto-adapts on resize)
@@ -13556,6 +13605,7 @@ impl ZaloGuiApp {
         self.render_folder_modal(ctx, pal);
         self.render_settings_modal(ctx, pal);
         self.render_hidden_pin_modal(ctx, pal);
+        self.render_onboarding_modal(ctx, pal);
 
         if let Some((del_idx, del_tid, del_name, del_is_group, del_last_id)) =
             self.pending_delete_thread.clone()

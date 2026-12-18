@@ -28,6 +28,7 @@ mod color_emoji;
 mod glass_shader;
 pub(crate) mod messages;
 mod modals;
+mod onboarding;
 mod poll_card;
 mod reactions_dialog;
 mod stickers;
@@ -2044,6 +2045,8 @@ pub(crate) struct AppSettings {
     #[serde(default = "default_wallpaper_dim")]
     pub(crate) wallpaper_dim: f32,
     #[serde(default)]
+    pub(crate) onboarding_seen_version: u32,
+    #[serde(default)]
     pub(crate) chat_wallpapers: HashMap<String, String>,
     pub(crate) font_family: String,
     pub(crate) font_scale: f32,
@@ -2168,6 +2171,7 @@ impl Default for AppSettings {
             use_avatar_as_wallpaper: false,
             global_wallpaper_path: String::new(),
             wallpaper_dim: default_wallpaper_dim(),
+            onboarding_seen_version: 0,
             chat_wallpapers: HashMap::new(),
             font_family: "default".into(),
             font_scale: 1.0,
@@ -2852,6 +2856,8 @@ pub struct ZaloGuiApp {
     ai_hub_error: Option<String>,
     group_board_drawer_open: bool,
     group_board_tab: u8,
+    onboarding_modal_open: bool,
+    onboarding_step: usize,
     profile_menu_open: bool,
     sync_popover_open: bool,
     sync_btn_rect: Option<Rect>,
@@ -3413,6 +3419,8 @@ impl ZaloGuiApp {
             ai_hub_error: None,
             group_board_drawer_open: false,
             group_board_tab: 0,
+            onboarding_modal_open: false,
+            onboarding_step: 0,
             profile_menu_open: false,
             sync_popover_open: false,
             sync_btn_rect: None,

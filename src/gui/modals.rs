@@ -1242,6 +1242,31 @@ impl ZaloGuiApp {
                             .add_sized(
                                 [200.0, 30.0],
                                 egui::Button::new(
+                                    RichText::new(format!(
+                                        "{}  Hướng dẫn nhanh ZGlass",
+                                        lucide::SPARKLES
+                                    ))
+                                    .size(12.0)
+                                    .color(pal.primary_hover),
+                                )
+                                .fill(pal.soft_tint(pal.primary))
+                                .stroke(Stroke::new(1.0_f32, pal.soft_stroke(pal.primary)))
+                                .rounding(Rounding::same(7.0)),
+                            )
+                            .on_hover_text("Mở lại hướng dẫn các nút và tính năng chính của ZGlass")
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.onboarding_modal_open = true;
+                            self.onboarding_step = 0;
+                            close_menu = true;
+                        }
+                        ui.add_space(4.0);
+
+                        if ui
+                            .add_sized(
+                                [200.0, 30.0],
+                                egui::Button::new(
                                     RichText::new("Xoá dữ liệu tin nhắn cục bộ")
                                         .size(12.0)
                                         .color(pal.text_secondary),
