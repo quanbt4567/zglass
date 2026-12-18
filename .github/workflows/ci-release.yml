@@ -443,7 +443,7 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [prepare, test, linux-packages, linux-legacy-glibc231, windows-exe, macos-dmg]
-    if: always() && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish == true)) && needs.prepare.result == 'success' && needs.test.result == 'success' && needs.linux-packages.result == 'success' && needs.linux-legacy-glibc231.result == 'success' && needs.windows-exe.result == 'success' && needs.macos-dmg.result == 'success'
+    if: always() && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish == true)) && needs.prepare.result == 'success' && needs.test.result == 'success' && needs.linux-packages.result == 'success' && needs.linux-legacy-glibc231.result == 'success' && needs.windows-exe.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
