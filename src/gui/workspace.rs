@@ -7339,6 +7339,7 @@ impl ZaloGuiApp {
                             });
                         }
                     }
+                    self.maybe_refresh_board_pins();
                     let cur_friendship = if is_group || is_cloud_thread || is_system_thread || is_self_thread {
                         crate::chat::FriendshipStatus::Friend
                     } else {
@@ -7350,7 +7351,11 @@ impl ZaloGuiApp {
                     let header_glass_slot: Option<egui::layers::ShapeIdx> = None;
                     let header_frame = if pal.is_glass {
                         egui::Frame::none()
-                            .fill(Color32::TRANSPARENT)
+                            .fill(if pal.is_dark {
+                                Color32::from_rgba_unmultiplied(12, 16, 26, 128)
+                            } else {
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 138)
+                            })
                             .inner_margin(Margin::symmetric(if header_narrow { 12.0 } else { 18.0 }, 11.0))
                     } else {
                         glass_panel_frame(
@@ -8206,32 +8211,74 @@ impl ZaloGuiApp {
                                 }
                             });
                     }
-                    let pinned_list: Vec<(usize, String, String, String, String)> = self
-                        .threads
-                        .get(self.selected_thread_index)
-                        .map(|t| {
-                            t.messages
-                                .iter()
-                                .enumerate()
-                                .rev()
-                                .filter(|(_, m)| m.is_pinned)
-                                .map(|(i, m)| {
-                                    let flat = m.text.replace('\n', " ");
-                                    let trimmed = flat.trim();
-                                    let shown = if trimmed.is_empty() {
-                                        "[Đính kèm]".to_string()
-                                    } else {
-                                        trimmed.to_string()
-                                    };
-                                    (i, m.id.clone(), m.sender.clone(), shown, m.time.clone())
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let mut pinned_list: Vec<(Option<usize>, String, String, String, String, String)> =
+                        self.threads
+                            .get(self.selected_thread_index)
+                            .map(|t| {
+                                t.messages
+                                    .iter()
+                                    .enumerate()
+                                    .rev()
+                                    .filter(|(_, m)| m.is_pinned)
+                                    .map(|(i, m)| {
+                                        let flat = m.text.replace('\n', " ");
+                                        let trimmed = flat.trim();
+                                        let shown = if trimmed.is_empty() {
+                                            "[Đính kèm]".to_string()
+                                        } else {
+                                            trimmed.to_string()
+                                        };
+                                        (
+                                            Some(i),
+                                            m.id.clone(),
+                                            m.board_topic_id.clone(),
+                                            m.sender.clone(),
+                                            shown,
+                                            m.time.clone(),
+                                        )
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                    if let Some(remote_topics) = self.board_pins_by_thread.get(&thread_id) {
+                        for topic in remote_topics {
+                            let already = pinned_list.iter().any(|(_, mid, tid, _, _, _)| {
+                                (!tid.is_empty() && tid == &topic.id)
+                                    || topic.msg_ids.iter().any(|id| id == mid)
+                            });
+                            if already {
+                                continue;
+                            }
+                            let msg_id = topic.msg_ids.first().cloned().unwrap_or_default();
+                            let sender = if topic.sender.is_empty() {
+                                "Tin nhắn nhóm".to_string()
+                            } else {
+                                topic.sender.clone()
+                            };
+                            let text = if topic.title.is_empty() {
+                                "Tin nhắn đã ghim trên bảng tin".to_string()
+                            } else {
+                                topic.title.replace('\n', " ")
+                            };
+                            let time_lbl = if topic.create_time > 0 {
+                                crate::feed::format_vn_timestamp_ms(topic.create_time)
+                            } else {
+                                String::new()
+                            };
+                            pinned_list.push((
+                                None,
+                                msg_id,
+                                topic.id.clone(),
+                                sender,
+                                text,
+                                time_lbl,
+                            ));
+                        }
+                    }
 
-                    let mut unpin_idx: Option<usize> = None;
+                    let mut unpin_req: Option<(Option<usize>, String, String)> = None;
                     let mut jump_to_pinned_id: Option<String> = None;
-                    if let Some((top_idx, top_id, top_sender, top_text, top_time)) =
+                    if let Some((top_idx, top_id, top_topic_id, top_sender, top_text, top_time)) =
                         pinned_list.first()
                     {
                         let pin_exp_id = Id::new(("chat_pin_bar_expanded", thread_id.as_str()));
@@ -8279,6 +8326,11 @@ impl ZaloGuiApp {
                                         if pinned_list.len() > 1 { 126.0 } else { 42.0 };
                                     let text_w =
                                         (ui.available_width() - right_reserve).max(90.0);
+                                    let hdr_sub = if top_time.is_empty() {
+                                        "Tin nhắn đã ghim".to_string()
+                                    } else {
+                                        format!("Tin nhắn đã ghim · {top_time}")
+                                    };
                                     let text_resp = ui
                                         .allocate_ui_with_layout(
                                             Vec2::new(text_w, 30.0),
@@ -8286,12 +8338,10 @@ impl ZaloGuiApp {
                                             |ui| {
                                                 ui.spacing_mut().item_spacing.y = 1.0;
                                                 ui.label(
-                                                    RichText::new(format!(
-                                                        "Tin nhắn đã ghim · {top_time}"
-                                                    ))
-                                                    .size(11.0)
-                                                    .color(pal.primary_hover)
-                                                    .strong(),
+                                                    RichText::new(hdr_sub)
+                                                        .size(11.0)
+                                                        .color(pal.primary_hover)
+                                                        .strong(),
                                                 );
                                                 ui.add(
                                                     egui::Label::new(
@@ -8312,7 +8362,7 @@ impl ZaloGuiApp {
                                         .interact(Sense::click())
                                         .on_hover_cursor(CursorIcon::PointingHand)
                                         .on_hover_text("Bấm để nhảy tới tin nhắn đã ghim");
-                                    if text_resp.clicked() {
+                                    if text_resp.clicked() && !top_id.is_empty() {
                                         jump_to_pinned_id = Some(top_id.clone());
                                     }
 
@@ -8324,14 +8374,15 @@ impl ZaloGuiApp {
                                                 .color(pal.text_secondary),
                                             |ui| {
                                                 style_context_menu(ui, pal, 168.0);
-                                                if context_menu_item(
-                                                    ui,
-                                                    Some(lucide::PIN),
-                                                    "Đi tới tin nhắn",
-                                                    pal,
-                                                    false,
-                                                )
-                                                .clicked()
+                                                if !top_id.is_empty()
+                                                    && context_menu_item(
+                                                        ui,
+                                                        Some(lucide::PIN),
+                                                        "Đi tới tin nhắn",
+                                                        pal,
+                                                        false,
+                                                    )
+                                                    .clicked()
                                                 {
                                                     jump_to_pinned_id = Some(top_id.clone());
                                                     ui.close_menu();
@@ -8345,7 +8396,11 @@ impl ZaloGuiApp {
                                                 )
                                                 .clicked()
                                                 {
-                                                    unpin_idx = Some(*top_idx);
+                                                    unpin_req = Some((
+                                                        *top_idx,
+                                                        top_id.clone(),
+                                                        top_topic_id.clone(),
+                                                    ));
                                                     ui.close_menu();
                                                 }
                                             },
@@ -8393,31 +8448,41 @@ impl ZaloGuiApp {
                                         .auto_shrink([false, true])
                                         .show(ui, |ui| {
                                             ui.spacing_mut().item_spacing.y = 4.0;
-                                            for (pidx, pmid, psender, ptext, ptime) in
+                                            for (pidx, pmid, ptopic, psender, ptext, ptime) in
                                                 pinned_list.iter().skip(1)
                                             {
                                                 ui.horizontal(|ui| {
                                                     let row_w =
                                                         (ui.available_width() - 32.0).max(80.0);
+                                                    let row_txt = if ptime.is_empty() {
+                                                        format!(
+                                                            "{} {}: {}",
+                                                            lucide::PIN,
+                                                            truncate_chars(psender, 14),
+                                                            truncate_chars(ptext, 54)
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "{} {} · {}: {}",
+                                                            lucide::PIN,
+                                                            truncate_chars(psender, 14),
+                                                            ptime,
+                                                            truncate_chars(ptext, 54)
+                                                        )
+                                                    };
                                                     let r_resp = ui
                                                         .add_sized(
                                                             Vec2::new(row_w, 24.0),
                                                             egui::Button::new(
-                                                                RichText::new(format!(
-                                                                    "{} {} · {}: {}",
-                                                                    lucide::PIN,
-                                                                    truncate_chars(psender, 14),
-                                                                    ptime,
-                                                                    truncate_chars(ptext, 54)
-                                                                ))
-                                                                .size(11.8)
-                                                                .color(pal.text_primary),
+                                                                RichText::new(row_txt)
+                                                                    .size(11.8)
+                                                                    .color(pal.text_primary),
                                                             )
                                                             .fill(Color32::TRANSPARENT)
                                                             .frame(false),
                                                         )
                                                         .on_hover_cursor(CursorIcon::PointingHand);
-                                                    if r_resp.clicked() {
+                                                    if r_resp.clicked() && !pmid.is_empty() {
                                                         jump_to_pinned_id = Some(pmid.clone());
                                                     }
                                                     ui.with_layout(
@@ -8439,7 +8504,11 @@ impl ZaloGuiApp {
                                                                 .on_hover_text("Bỏ ghim tin này")
                                                                 .clicked()
                                                             {
-                                                                unpin_idx = Some(*pidx);
+                                                                unpin_req = Some((
+                                                                    *pidx,
+                                                                    pmid.clone(),
+                                                                    ptopic.clone(),
+                                                                ));
                                                             }
                                                         },
                                                     );
@@ -8452,26 +8521,34 @@ impl ZaloGuiApp {
                     if let Some(pmid) = jump_to_pinned_id {
                         self.group_jump_pending = Some((thread_id.clone(), pmid));
                     }
-                    if let Some(uidx) = unpin_idx {
-                        let unpin_msg = self
-                            .threads
-                            .get_mut(self.selected_thread_index)
-                            .and_then(|t| t.messages.get_mut(uidx))
-                            .map(|real| {
-                                real.is_pinned = false;
-                                let topic_id = real.board_topic_id.clone();
-                                (real.clone(), topic_id)
+                    if let Some((uidx_opt, umid, utopic)) = unpin_req {
+                        let msg_clone = if let Some(uidx) = uidx_opt {
+                            self.threads
+                                .get_mut(self.selected_thread_index)
+                                .and_then(|t| t.messages.get_mut(uidx))
+                                .map(|real| {
+                                    real.is_pinned = false;
+                                    real.clone()
+                                })
+                        } else {
+                            None
+                        }
+                        .unwrap_or_else(|| ChatMessage {
+                            id: umid,
+                            board_topic_id: utopic.clone(),
+                            ..Default::default()
+                        });
+                        if let Some(list) = self.board_pins_by_thread.get_mut(&thread_id) {
+                            list.retain(|b| b.id != utopic);
+                        }
+                        if let Some(tx) = WORKER_TX.get() {
+                            let _ = tx.send(WorkerCmd::PinMessage {
+                                thread_id: thread_id.clone(),
+                                is_group,
+                                msg: msg_clone,
+                                pin: false,
+                                topic_id: utopic,
                             });
-                        if let Some((msg_clone, topic_id)) = unpin_msg {
-                            if let Some(tx) = WORKER_TX.get() {
-                                let _ = tx.send(WorkerCmd::PinMessage {
-                                    thread_id: thread_id.clone(),
-                                    is_group,
-                                    msg: msg_clone,
-                                    pin: false,
-                                    topic_id,
-                                });
-                            }
                         }
                         self.persist_threads_async();
                         self.show_toast("Đã bỏ ghim tin nhắn");

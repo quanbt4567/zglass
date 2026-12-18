@@ -12399,6 +12399,12 @@ pub struct BoardTopic {
     /// Message ids from `topic.params` (`global_msg_id` / `client_msg_id`), used to match the
     /// pinned message back to a loaded bubble.
     pub msg_ids: Vec<String>,
+    /// Text preview from `topic.params.title` / `extra` when the pinned message is not loaded locally.
+    pub title: String,
+    /// Display name of the sender/creator from `topic.params.senderName` / `fromD` when available.
+    pub sender: String,
+    /// Creation timestamp (epoch ms or seconds) reported by the server.
+    pub create_time: i64,
 }
 
 fn collect_msg_ids(params: &Value, out: &mut Vec<String>) {
@@ -12416,10 +12422,9 @@ fn collect_msg_ids(params: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// Parse a board list response into topics. `data` is normally a JSON object, but some endpoints
-/// hand it back as a JSON string.
+/// Parse a board list or group-info response into pinned board topics.
 pub fn parse_board_topics(resp: &Value) -> Vec<BoardTopic> {
-    let mut data = resp.get("data").cloned().unwrap_or(Value::Null);
+    let mut data = resp.get("data").cloned().unwrap_or_else(|| resp.clone());
     if let Value::String(txt) = &data {
         data = serde_json::from_str::<Value>(txt).unwrap_or(Value::Null);
     }
@@ -12427,7 +12432,15 @@ pub fn parse_board_topics(resp: &Value) -> Vec<BoardTopic> {
     match &data {
         Value::Array(items) => raw.extend(items.iter().cloned()),
         Value::Object(map) => {
-            for key in ["topics", "topic", "items", "data", "boards"] {
+            for key in [
+                "topics",
+                "topic",
+                "currentTopic",
+                "pinTopics",
+                "items",
+                "data",
+                "boards",
+            ] {
                 match map.get(key) {
                     Some(Value::Array(items)) => raw.extend(items.iter().cloned()),
                     Some(v @ Value::Object(_)) => raw.push(v.clone()),
@@ -12439,6 +12452,7 @@ pub fn parse_board_topics(resp: &Value) -> Vec<BoardTopic> {
     }
 
     let mut out: Vec<BoardTopic> = Vec::new();
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     for item in raw {
         let id = ["id", "topicId"]
             .iter()
@@ -12449,18 +12463,62 @@ pub fn parse_board_topics(resp: &Value) -> Vec<BoardTopic> {
                 _ => String::new(),
             })
             .unwrap_or_default();
-        if id.is_empty() {
+        if id.is_empty() || !seen_ids.insert(id.clone()) {
             continue;
         }
         let mut msg_ids: Vec<String> = Vec::new();
-        if let Some(params) = item.get("params") {
-            let params = match params {
+        let params_val = item
+            .get("params")
+            .map(|p| match p {
                 Value::String(txt) => serde_json::from_str::<Value>(txt).unwrap_or(Value::Null),
                 other => other.clone(),
-            };
-            collect_msg_ids(&params, &mut msg_ids);
-        }
-        out.push(BoardTopic { id, msg_ids });
+            })
+            .unwrap_or(Value::Null);
+        collect_msg_ids(&params_val, &mut msg_ids);
+        collect_msg_ids(&item, &mut msg_ids);
+
+        let title = ["title", "content", "msg", "message", "text"]
+            .iter()
+            .find_map(|k| params_val.get(*k).and_then(Value::as_str))
+            .or_else(|| {
+                ["title", "content", "msg"]
+                    .iter()
+                    .find_map(|k| item.get(*k).and_then(Value::as_str))
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default()
+            .to_string();
+
+        let sender = ["senderName", "fromD", "creatorName", "dName", "sender"]
+            .iter()
+            .find_map(|k| params_val.get(*k).and_then(Value::as_str))
+            .or_else(|| {
+                ["senderName", "fromD", "creatorName"]
+                    .iter()
+                    .find_map(|k| item.get(*k).and_then(Value::as_str))
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default()
+            .to_string();
+
+        let create_time = ["createTime", "cts", "time", "createdTime"]
+            .iter()
+            .find_map(|k| {
+                item.get(*k)
+                    .or_else(|| params_val.get(*k))
+                    .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
+            })
+            .unwrap_or(0);
+
+        out.push(BoardTopic {
+            id,
+            msg_ids,
+            title,
+            sender,
+            create_time,
+        });
     }
     out
 }
@@ -12524,7 +12582,9 @@ pub async fn list_board_topics(
                 Ok(v) => {
                     let topics = parse_board_topics(&v);
                     board_trace("pin/list", &format!("ok topics={}", topics.len()));
-                    return Ok(topics);
+                    if !topics.is_empty() {
+                        return Ok(topics);
+                    }
                 }
                 Err(e) => {
                     board_trace("pin/list", &format!("err {e}"));
@@ -12546,12 +12606,21 @@ pub async fn list_board_topics(
                 Ok(v) => {
                     let topics = parse_board_topics(&v);
                     board_trace("board/list", &format!("ok topics={}", topics.len()));
-                    return Ok(topics);
+                    if !topics.is_empty() {
+                        return Ok(topics);
+                    }
                 }
                 Err(e) => {
                     board_trace("board/list", &format!("err {e}"));
                     errors.push(format!("board/list: {e}"));
                 }
+            }
+        }
+        if let Ok((info_map, _)) = fetch_group_profiles(s, std::slice::from_ref(&grid)).await {
+            if let Some(info) = info_map.get(&grid) {
+                let topics = parse_board_topics(info);
+                board_trace("getmg-v2/topic", &format!("ok topics={}", topics.len()));
+                return Ok(topics);
             }
         }
     } else {

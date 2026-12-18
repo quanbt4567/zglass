@@ -2909,6 +2909,8 @@ pub struct ZaloGuiApp {
     checking_friend_status: HashSet<String>,
     group_members_map: HashMap<String, Vec<crate::chat::SidebarMember>>,
     fetching_group_members: HashSet<String>,
+    board_pins_by_thread: HashMap<String, Vec<crate::chat::BoardTopic>>,
+    board_pins_fetched: HashSet<String>,
     group_pending_members_map: HashMap<String, Vec<crate::chat::SidebarMember>>,
     fetching_group_pending_members: HashSet<String>,
     group_blocked_members_map: HashMap<String, Vec<crate::chat::SidebarMember>>,
@@ -3439,6 +3441,8 @@ impl ZaloGuiApp {
             checking_friend_status: HashSet::new(),
             group_members_map: HashMap::new(),
             fetching_group_members: HashSet::new(),
+            board_pins_by_thread: HashMap::new(),
+            board_pins_fetched: HashSet::new(),
             group_pending_members_map: HashMap::new(),
             fetching_group_pending_members: HashSet::new(),
             group_blocked_members_map: HashMap::new(),
@@ -4998,10 +5002,29 @@ impl ZaloGuiApp {
 
     /// Re-read the pinned board of the open thread, throttled.
     ///
-    /// Parked for now: `friendboard/list` rejects the request shapes we can build (error 114), so
-    /// polling only produced a toast on every thread switch. The read-back will come from the
-    /// socket control events (`pin_message` / `unpin_topic`) instead.
-    fn maybe_refresh_board_pins(&mut self) {}
+    /// Fetch server-side pinned board topics once per selected conversation (silent on error).
+    fn maybe_refresh_board_pins(&mut self) {
+        let Some((tid, is_group, is_cloud)) =
+            self.threads.get(self.selected_thread_index).map(|t| {
+                (
+                    t.id.clone(),
+                    t.is_group,
+                    t.name.contains("Cloud của tôi"),
+                )
+            })
+        else {
+            return;
+        };
+        if tid.is_empty() || is_cloud || !self.board_pins_fetched.insert(tid.clone()) {
+            return;
+        }
+        if let Some(tx) = WORKER_TX.get() {
+            let _ = tx.send(WorkerCmd::RefreshBoardPins {
+                thread_id: tid,
+                is_group,
+            });
+        }
+    }
 
     fn persist_threads_async(&self) {
         self.publish_known_threads();
@@ -8982,13 +9005,21 @@ impl ZaloGuiApp {
                         let msg = format!("⚠️ Không ghim được tin nhắn: {err}");
                         self.status_msg = msg.clone();
                         self.show_toast(msg);
-                    } else if !topic_id.is_empty() {
-                        if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread_id) {
-                            if let Some(m) = t.messages.iter_mut().find(|m| m.id == msg_id) {
-                                m.board_topic_id = topic_id;
+                    } else {
+                        if !topic_id.is_empty() {
+                            if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread_id) {
+                                if let Some(m) = t.messages.iter_mut().find(|m| m.id == msg_id) {
+                                    m.board_topic_id = topic_id.clone();
+                                }
                             }
+                            if !pin {
+                                if let Some(list) = self.board_pins_by_thread.get_mut(&thread_id) {
+                                    list.retain(|b| b.id != topic_id);
+                                }
+                            }
+                            self.persist_threads_async();
                         }
-                        self.persist_threads_async();
+                        self.board_pins_fetched.remove(&thread_id);
                     }
                 }
                 GuiEvent::PollDetailLoaded { poll_id, result } => {
@@ -9030,6 +9061,8 @@ impl ZaloGuiApp {
                         // Board read-back is parked (the list API rejects every shape we can build),
                         // so stay completely silent: a toast on each thread switch is unacceptable.
                     } else {
+                        self.board_pins_by_thread
+                            .insert(thread_id.clone(), topics.clone());
                         // The server is authoritative: match each topic back to its bubble and drop
                         // stale local pin flags inside this thread.
                         let pinned_ids: Vec<String> =

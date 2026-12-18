@@ -5,6 +5,13 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-18
+
+### Sửa lỗi & Giao diện
+
+- **Tự động tải Tin nhắn đã ghim từ máy chủ Zalo (`RefreshBoardPins`):** Kích hoạt tải danh sách tin ghim khi mở hội thoại (thử `/api/board/pin/list` → `/api/board/list` → fallback `/api/group/getmg-v2` `currentTopic`/`topics`), lưu đầy đủ tiêu đề/người gửi/thời gian để hiển thị ngay thanh **Tin nhắn đã ghim** bên dưới header nhóm (kể cả tin đã ghim từ lâu trên Zalo điện thoại) và đồng bộ bỏ ghim hai chiều.
+- **Nền kính mờ nhẹ cho thanh tiêu đề hội thoại (Chat Header):** Giúp tên hội thoại và các nút công cụ ở đầu khung chat nổi rõ hơn trên các ảnh nền sáng trong chế độ Liquid Glass.
+
 ## [0.3.3] - 2026-12-18
 
 ### Tính năng mới & Giao diện
