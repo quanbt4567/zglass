@@ -749,6 +749,7 @@ impl ZaloGuiApp {
                     // Navigation Icon 4: Nhật ký (Social Feed & Profile)
                     let (nav4_rect, nav4_resp) =
                         ui.allocate_exact_size(Vec2::new(42.0, 42.0), Sense::click());
+                    self.tour_feed_rect = Some(nav4_rect);
                     if self.feed_modal_open {
                         ui.painter().rect_filled(
                             nav4_rect,
@@ -790,6 +791,7 @@ impl ZaloGuiApp {
 
                     let (nav5_rect, nav5_resp) =
                         ui.allocate_exact_size(Vec2::new(42.0, 42.0), Sense::click());
+                    self.tour_ai_tab_rect = Some(nav5_rect);
                     if self.ai_tab_open {
                         ui.painter().rect_filled(
                             nav5_rect,
@@ -871,8 +873,11 @@ impl ZaloGuiApp {
                         .on_hover_text("Hướng dẫn sử dụng nhanh ZGlass")
                         .clicked()
                     {
-                        self.onboarding_modal_open = !self.onboarding_modal_open;
-                        self.onboarding_step = 0;
+                        if self.onboarding_modal_open {
+                            self.close_onboarding_modal(true);
+                        } else {
+                            self.start_onboarding_tour();
+                        }
                     }
                     ui.add_space(4.0);
 
@@ -1040,6 +1045,7 @@ impl ZaloGuiApp {
                     } else {
                         format!("Cài đặt Zalo (v{})", env!("CARGO_PKG_VERSION"))
                     };
+                    self.tour_settings_rect = Some(set_rect);
                     if set_resp
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .on_hover_text(set_tip)
@@ -6582,11 +6588,10 @@ impl ZaloGuiApp {
                                     );
                                 }
                             }
-                                    // b. Thống kê (tính từ DB + RAM, rẻ). Nút Làm mới buộc tính lại.
                                     ui.horizontal(|ui| {
                                         ui.label(
-                                            RichText::new("Thống kê")
-                                                .size(12.0)
+                                            RichText::new("📊 Thống kê nhóm")
+                                                .size(12.2)
                                                 .color(pal.text_primary)
                                                 .strong(),
                                         );
@@ -6603,7 +6608,7 @@ impl ZaloGuiApp {
                                                 if ui
                                                     .add(rb)
                                                     .on_hover_cursor(CursorIcon::PointingHand)
-                                                    .on_hover_text("Tính lại thống kê")
+                                                    .on_hover_text("Tính lại thống kê theo bộ lọc")
                                                     .clicked()
                                                 {
                                                     self.group_stats_cache.remove(&ws_id);
@@ -6611,18 +6616,126 @@ impl ZaloGuiApp {
                                             },
                                         );
                                     });
-                                    // Cache 30s để không tính lại mỗi frame.
-                                    // DB + tính toán chạy worker thread (spawn + GuiEvent).
+                                    ui.add_space(4.0);
+                                    let mut filter_changed = false;
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                                        for range in [
+                                            crate::group_stats::StatsTimeRange::Today,
+                                            crate::group_stats::StatsTimeRange::Days7,
+                                            crate::group_stats::StatsTimeRange::Days30,
+                                            crate::group_stats::StatsTimeRange::AllTime,
+                                        ] {
+                                            let active = self.group_stats_range == range;
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(range.label())
+                                                            .size(10.5)
+                                                            .color(if active {
+                                                                pal.primary_hover
+                                                            } else {
+                                                                pal.text_secondary
+                                                            }),
+                                                    )
+                                                    .fill(if active {
+                                                        pal.soft_tint(pal.primary)
+                                                    } else {
+                                                        pal.bg_input
+                                                    })
+                                                    .stroke(Stroke::new(
+                                                        1.0_f32,
+                                                        if active {
+                                                            pal.soft_stroke(pal.primary)
+                                                        } else {
+                                                            pal.border
+                                                        },
+                                                    ))
+                                                    .rounding(Rounding::same(7.0)),
+                                                )
+                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                self.group_stats_range = range;
+                                                filter_changed = true;
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                                        for kind in [
+                                            crate::group_stats::StatsKindFilter::All,
+                                            crate::group_stats::StatsKindFilter::Text,
+                                            crate::group_stats::StatsKindFilter::Photo,
+                                            crate::group_stats::StatsKindFilter::File,
+                                            crate::group_stats::StatsKindFilter::Link,
+                                            crate::group_stats::StatsKindFilter::Voice,
+                                        ] {
+                                            let active = self.group_stats_kind == kind;
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(kind.label())
+                                                            .size(10.2)
+                                                            .color(if active {
+                                                                pal.primary_hover
+                                                            } else {
+                                                                pal.text_secondary
+                                                            }),
+                                                    )
+                                                    .fill(if active {
+                                                        pal.soft_tint(pal.primary)
+                                                    } else {
+                                                        Color32::TRANSPARENT
+                                                    })
+                                                    .stroke(Stroke::new(
+                                                        1.0_f32,
+                                                        if active {
+                                                            pal.soft_stroke(pal.primary)
+                                                        } else {
+                                                            pal.border.gamma_multiply(0.7)
+                                                        },
+                                                    ))
+                                                    .rounding(Rounding::same(7.0)),
+                                                )
+                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                self.group_stats_kind = kind;
+                                                filter_changed = true;
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(4.0);
+                                    let sender_resp = ui.add(
+                                        egui::TextEdit::singleline(&mut self.group_stats_sender_query)
+                                            .hint_text("Lọc theo tên thành viên…")
+                                            .desired_width(ui.available_width())
+                                            .margin(Margin::symmetric(7.0, 3.0)),
+                                    );
+                                    if sender_resp.changed() {
+                                        filter_changed = true;
+                                    }
+                                    if filter_changed {
+                                        self.group_stats_cache.remove(&ws_id);
+                                        self.group_stats_loading.remove(&ws_id);
+                                    }
                                     let stats_fresh = self
                                         .group_stats_cache
                                         .get(&ws_id)
-                                        .is_some_and(|(at, _)| {
-                                            at.elapsed() < std::time::Duration::from_secs(30)
+                                        .is_some_and(|(at, st)| {
+                                            st.range == self.group_stats_range
+                                                && st.kind_filter == self.group_stats_kind
+                                                && at.elapsed() < std::time::Duration::from_secs(30)
                                         });
                                     if !stats_fresh && !self.group_stats_loading.contains(&ws_id) {
                                         self.group_stats_loading.insert(ws_id.clone());
                                         let tid = ws_id.clone();
                                         let uin = self.user_uin.clone();
+                                        let range = self.group_stats_range;
+                                        let kind = self.group_stats_kind;
+                                        let sender_q = self.group_stats_sender_query.clone();
                                         let thread_now = self
                                             .threads
                                             .iter()
@@ -6631,15 +6744,15 @@ impl ZaloGuiApp {
                                         let tx = self.event_tx.clone();
                                         std::thread::spawn(move || {
                                             let db = crate::store::db_path_for_account(&uin);
-                                            // DB authoritative của acc đang dùng; mở lỗi
-                                            // → chỉ tính trên RAM snapshot.
                                             let store =
                                                 crate::store::MessageStore::open(&db).ok();
-                                            let st =
-                                                crate::group_stats::compute_group_stats(
-                                                    store.as_ref(),
-                                                    thread_now.as_ref(),
-                                                );
+                                            let st = crate::group_stats::compute_group_stats_filtered(
+                                                store.as_ref(),
+                                                thread_now.as_ref(),
+                                                range,
+                                                kind,
+                                                &sender_q,
+                                            );
                                             let _ = tx.send(crate::gui::GuiEvent::GroupStatsReady {
                                                 thread_id: tid,
                                                 uin,
@@ -6648,34 +6761,101 @@ impl ZaloGuiApp {
                                         });
                                     }
                                     if let Some((_, st)) =
-                                        self.group_stats_cache.get(&ws_id)
+                                        self.group_stats_cache.get(&ws_id).cloned()
                                     {
+                                        ui.add_space(6.0);
+                                        let kpi_w = ((ui.available_width() - 6.0) * 0.5).max(80.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            for (k_lbl, k_val) in [
+                                                ("Tổng tin (đã lọc)", format!("{}", st.total)),
+                                                ("Thành viên hoạt động", format!("{}", st.active_members)),
+                                            ] {
+                                                egui::Frame::none()
+                                                    .fill(pal.bg_input)
+                                                    .stroke(Stroke::new(1.0_f32, pal.border))
+                                                    .rounding(Rounding::same(8.0))
+                                                    .inner_margin(Margin::symmetric(8.0, 5.0))
+                                                    .show(ui, |ui| {
+                                                        ui.set_width((kpi_w - 16.0).max(60.0));
+                                                        ui.label(
+                                                            RichText::new(k_lbl)
+                                                                .size(10.0)
+                                                                .color(pal.text_muted),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(k_val)
+                                                                .size(13.5)
+                                                                .strong()
+                                                                .color(pal.primary_hover),
+                                                        );
+                                                    });
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            let peak_short = match st.peak_hour {
+                                                Some(h) => format!("{:02}h ({})", h, st.peak_hour_count),
+                                                None => "—".to_string(),
+                                            };
+                                            for (k_lbl, k_val) in [
+                                                ("TB / ngày hoạt động", format!("{:.1} tin", st.avg_per_day)),
+                                                ("Giờ sôi động nhất", peak_short),
+                                            ] {
+                                                egui::Frame::none()
+                                                    .fill(pal.bg_input)
+                                                    .stroke(Stroke::new(1.0_f32, pal.border))
+                                                    .rounding(Rounding::same(8.0))
+                                                    .inner_margin(Margin::symmetric(8.0, 5.0))
+                                                    .show(ui, |ui| {
+                                                        ui.set_width((kpi_w - 16.0).max(60.0));
+                                                        ui.label(
+                                                            RichText::new(k_lbl)
+                                                                .size(10.0)
+                                                                .color(pal.text_muted),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(k_val)
+                                                                .size(12.2)
+                                                                .strong()
+                                                                .color(pal.text_primary),
+                                                        );
+                                                    });
+                                            }
+                                        });
+
+                                        ui.add_space(6.0);
                                         ui.label(
                                             RichText::new(format!(
-                                                "Tổng {} tin · 7 ngày {} tin",
-                                                st.total, st.last_7d
+                                                "Chữ {} · Ảnh {} · File {} · Link {} · Thoại {}",
+                                                st.texts, st.photos, st.files, st.links, st.voices
                                             ))
-                                            .size(11.0)
+                                            .size(10.6)
                                             .color(pal.text_secondary),
                                         );
-                                        // Bar mini 7 ngày (rect vẽ tay, cũ → mới).
+
                                         let max_day = st.daily.iter().max().copied().unwrap_or(0);
                                         if max_day > 0 {
+                                            ui.add_space(5.0);
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Biểu đồ 7 ngày gần nhất ({} tin)",
+                                                    st.last_7d
+                                                ))
+                                                .size(10.5)
+                                                .color(pal.text_muted),
+                                            );
                                             let (bar_rect, _) = ui.allocate_exact_size(
-                                                Vec2::new(ui.available_width(), 28.0),
+                                                Vec2::new(ui.available_width(), 32.0),
                                                 Sense::hover(),
                                             );
-                                            let bw = (bar_rect.width() - 6.0 * 6.0) / 7.0;
+                                            let bw = ((bar_rect.width() - 6.0 * 6.0) / 7.0).max(4.0);
                                             for (i, c) in st.daily.iter().enumerate() {
-                                                let h = if max_day == 0 {
-                                                    0.0
-                                                } else {
-                                                    (*c as f32 / max_day as f32) * 22.0
-                                                };
-                                                let x0 = bar_rect.left()
-                                                    + i as f32 * (bw + 6.0);
+                                                let h = (*c as f32 / max_day as f32) * 26.0;
+                                                let x0 = bar_rect.left() + i as f32 * (bw + 6.0);
                                                 let r = Rect::from_min_size(
-                                                    Pos2::new(x0, bar_rect.bottom() - h),
+                                                    Pos2::new(x0, bar_rect.bottom() - h.max(2.0)),
                                                     Vec2::new(bw, h.max(2.0)),
                                                 );
                                                 ui.painter().rect_filled(
@@ -6684,61 +6864,169 @@ impl ZaloGuiApp {
                                                     if i == 6 {
                                                         pal.primary
                                                     } else {
-                                                        pal.primary.linear_multiply(0.45)
+                                                        pal.primary.linear_multiply(0.48)
                                                     },
                                                 );
                                             }
                                         }
-                                        if !st.top_senders.is_empty() {
-                                            ui.add_space(4.0);
+
+                                        let max_hr = st.hourly.iter().max().copied().unwrap_or(0);
+                                        if max_hr > 0 {
+                                            ui.add_space(5.0);
                                             ui.label(
-                                                RichText::new("Top người gửi")
-                                                    .size(11.0)
-                                                    .color(pal.text_primary)
-                                                    .strong(),
+                                                RichText::new("Mật độ theo khung giờ (0h – 23h)")
+                                                    .size(10.5)
+                                                    .color(pal.text_muted),
                                             );
-                                            for (name, cnt) in st.top_senders.iter().take(5) {
+                                            let (hr_rect, _) = ui.allocate_exact_size(
+                                                Vec2::new(ui.available_width(), 24.0),
+                                                Sense::hover(),
+                                            );
+                                            let gap = 2.0_f32;
+                                            let bw = ((hr_rect.width() - gap * 23.0) / 24.0).max(2.0);
+                                            for (h_idx, c) in st.hourly.iter().enumerate() {
+                                                let bh = (*c as f32 / max_hr as f32) * 20.0;
+                                                let x0 = hr_rect.left() + h_idx as f32 * (bw + gap);
+                                                let r = Rect::from_min_size(
+                                                    Pos2::new(x0, hr_rect.bottom() - bh.max(1.5)),
+                                                    Vec2::new(bw, bh.max(1.5)),
+                                                );
+                                                let is_peak = st.peak_hour == Some(h_idx as u8);
+                                                ui.painter().rect_filled(
+                                                    r,
+                                                    Rounding::same(2.0),
+                                                    if is_peak {
+                                                        pal.primary_hover
+                                                    } else {
+                                                        pal.primary.linear_multiply(0.38)
+                                                    },
+                                                );
+                                            }
+                                        }
+
+                                        if !st.top_senders.is_empty() {
+                                            ui.add_space(6.0);
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Bảng xếp hạng thành viên (Top {})",
+                                                    st.top_senders.len().min(10)
+                                                ))
+                                                .size(11.0)
+                                                .color(pal.text_primary)
+                                                .strong(),
+                                            );
+                                            let top_max = st
+                                                .top_senders
+                                                .first()
+                                                .map(|(_, c)| *c)
+                                                .unwrap_or(1)
+                                                .max(1);
+                                            let denom = st.total.max(1);
+                                            for (rank, (name, cnt)) in
+                                                st.top_senders.iter().take(10).enumerate()
+                                            {
+                                                let pct = (*cnt as f32 / denom as f32) * 100.0;
                                                 ui.horizontal(|ui| {
                                                     ui.label(
-                                                        RichText::new(truncate_chars(name, 18))
-                                                            .size(11.0)
-                                                            .color(pal.text_secondary),
+                                                        RichText::new(format!(
+                                                            "{}. {}",
+                                                            rank + 1,
+                                                            truncate_chars(name, 16)
+                                                        ))
+                                                        .size(10.8)
+                                                        .color(pal.text_primary),
                                                     );
                                                     ui.with_layout(
                                                         Layout::right_to_left(Align::Center),
                                                         |ui| {
                                                             ui.label(
-                                                                RichText::new(format!("{cnt}"))
-                                                                    .size(11.0)
-                                                                    .color(pal.primary_hover)
-                                                                    .strong(),
+                                                                RichText::new(format!(
+                                                                    "{cnt} ({pct:.0}%)"
+                                                                ))
+                                                                .size(10.5)
+                                                                .color(pal.primary_hover)
+                                                                .strong(),
                                                             );
                                                         },
                                                     );
                                                 });
+                                                let (bar_r, _) = ui.allocate_exact_size(
+                                                    Vec2::new(ui.available_width(), 4.0),
+                                                    Sense::hover(),
+                                                );
+                                                ui.painter().rect_filled(
+                                                    bar_r,
+                                                    Rounding::same(2.0),
+                                                    pal.bg_input,
+                                                );
+                                                let fill_w = (bar_r.width()
+                                                    * (*cnt as f32 / top_max as f32))
+                                                    .clamp(3.0_f32, bar_r.width().max(3.0_f32));
+                                                ui.painter().rect_filled(
+                                                    Rect::from_min_size(
+                                                        bar_r.min,
+                                                        Vec2::new(fill_w, bar_r.height()),
+                                                    ),
+                                                    Rounding::same(2.0),
+                                                    if rank == 0 {
+                                                        pal.primary
+                                                    } else {
+                                                        pal.primary.linear_multiply(0.6)
+                                                    },
+                                                );
+                                                ui.add_space(3.0);
                                             }
                                         }
                                         ui.add_space(4.0);
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "Ảnh {} · File {} · Link {} · Voice {}",
-                                                st.photos, st.files, st.links, st.voices
-                                            ))
-                                            .size(11.0)
-                                            .color(pal.text_secondary),
-                                        );
-                                        let peak_txt = match st.peak_hour {
-                                            Some(h) => format!(
-                                                "Giờ sôi động: {:02}h ({} tin)",
-                                                h, st.peak_hour_count
-                                            ),
-                                            None => "Giờ sôi động: —".to_string(),
-                                        };
-                                        ui.label(
-                                            RichText::new(peak_txt)
-                                                .size(11.0)
-                                                .color(pal.text_secondary),
-                                        );
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(format!(
+                                                        "{} Sao chép báo cáo thống kê",
+                                                        lucide::COPY
+                                                    ))
+                                                    .size(10.8)
+                                                    .color(pal.text_primary),
+                                                )
+                                                .fill(pal.bg_input)
+                                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                                .rounding(Rounding::same(7.0))
+                                                .min_size(Vec2::new(ui.available_width(), 24.0)),
+                                            )
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            let top_lines: String = st
+                                                .top_senders
+                                                .iter()
+                                                .take(5)
+                                                .enumerate()
+                                                .map(|(i, (n, c))| format!("{}. {}: {} tin", i + 1, n, c))
+                                                .collect::<Vec<_>>()
+                                                .join("\n");
+                                            let peak_s = st
+                                                .peak_hour
+                                                .map(|h| format!("{:02}h ({} tin)", h, st.peak_hour_count))
+                                                .unwrap_or_else(|| "—".to_string());
+                                            let report = format!(
+                                                "📊 Thống kê nhóm [{} · {} · {}]\n• Tổng: {} tin · {} thành viên hoạt động · TB {:.1} tin/ngày\n• Chữ: {} | Ảnh: {} | File: {} | Link: {} | Thoại: {}\n• Giờ sôi động nhất: {}\n• Top tương tác:\n{}",
+                                                d_name,
+                                                st.range.label(),
+                                                st.kind_filter.label(),
+                                                st.total,
+                                                st.active_members,
+                                                st.avg_per_day,
+                                                st.texts,
+                                                st.photos,
+                                                st.files,
+                                                st.links,
+                                                st.voices,
+                                                peak_s,
+                                                top_lines
+                                            );
+                                            ctx.copy_text(report);
+                                            self.show_toast("Đã sao chép báo cáo thống kê nhóm");
+                                        }
                                     }
                                     ui.add_space(10.0);
                                     // c. Theo dõi từ khóa.
@@ -8852,6 +9140,7 @@ impl ZaloGuiApp {
                                             pal.text_secondary
                                         },
                                     );
+                                    self.tour_info_btn_rect = Some(drw_rect);
                                     if drw_resp
                                         .on_hover_cursor(CursorIcon::PointingHand)
                                         .on_hover_text("Thông tin hội thoại")
@@ -12798,7 +13087,7 @@ impl ZaloGuiApp {
                                 let mut composer_ai_open_panel = false;
                                 let mut composer_ai_open_settings = false;
                                 let draft_has_text = !self.input_message.trim().is_empty();
-                                ui.menu_button(
+                                let ai_menu_out = ui.menu_button(
                                     RichText::new(format!("{} AI", lucide::SPARKLES))
                                         .size(12.2)
                                         .color(if self.ai_panel_open || self.ai_loading {
@@ -12902,6 +13191,7 @@ impl ZaloGuiApp {
                                         }
                                     },
                                 );
+                                self.tour_composer_ai_rect = Some(ai_menu_out.response.rect);
                                 if composer_ai_open_panel {
                                     self.ai_panel_open = true;
                                     self.ai_title = "Hỏi đáp hội thoại".to_string();

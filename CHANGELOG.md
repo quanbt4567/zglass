@@ -5,6 +5,15 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.3.11] - 2026-12-18
+
+### Hướng dẫn Spotlight trỏ trực tiếp & Thống kê nhóm nâng cao có bộ lọc
+
+- **Nâng cấp hướng dẫn sử dụng sang dạng Spotlight Coachmark 6 bước:** Tự động làm tối xung quanh, khoét sáng nổi bật đúng nút cần hướng dẫn kèm viền sáng & **mũi tên trỏ thẳng vào từng biểu tượng thực tế** (`✨ AI Toàn Cục`, nút `✨ AI` khung soạn tin, nút `i` Thông tin & Bảng tin nhóm 4 tab, `Nhật ký & Zalo Video`, `🔄 Đồng bộ điện thoại`, và `⚙ Cài đặt Hình nền Liquid Glass`).
+- **Nâng cấp Thống kê nhóm (`src/group_stats.rs` + Thông tin nhóm):**
+  - Thêm **bộ lọc thời gian** (*Hôm nay · 7 ngày · 30 ngày · Tất cả*), **bộ lọc loại nội dung** (*Tất cả · Chữ · Ảnh · File · Link · Thoại*) và **ô lọc theo tên thành viên**.
+  - Bổ sung 4 thẻ chỉ số (*Tổng tin · Thành viên hoạt động · Trung bình tin/ngày · Giờ sôi động nhất*), **biểu đồ 7 ngày**, **biểu đồ mật độ 24 khung giờ (0h–23h)**, **bảng xếp hạng Top 10 kèm thanh tỷ lệ %** và nút **Sao chép báo cáo thống kê**.
+
 ## [0.3.10] - 2026-12-18
 
 ### Pop-up Hướng dẫn sử dụng nhanh (Onboarding Tour)

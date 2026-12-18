@@ -1257,8 +1257,7 @@ impl ZaloGuiApp {
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .clicked()
                         {
-                            self.onboarding_modal_open = true;
-                            self.onboarding_step = 0;
+                            self.start_onboarding_tour();
                             close_menu = true;
                         }
                         ui.add_space(4.0);

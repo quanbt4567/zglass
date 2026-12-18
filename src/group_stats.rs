@@ -9,18 +9,84 @@ use crate::chat::Thread;
 use crate::message_model::MessageKind;
 use crate::store::MessageStore;
 
+/// Khoảng thời gian lọc cho Thống kê nhóm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StatsTimeRange {
+    Today,
+    Days7,
+    Days30,
+    #[default]
+    AllTime,
+}
+
+impl StatsTimeRange {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Today => "Hôm nay",
+            Self::Days7 => "7 ngày",
+            Self::Days30 => "30 ngày",
+            Self::AllTime => "Tất cả",
+        }
+    }
+}
+
+/// Bộ lọc loại nội dung cho Thống kê nhóm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StatsKindFilter {
+    #[default]
+    All,
+    Text,
+    Photo,
+    File,
+    Link,
+    Voice,
+}
+
+impl StatsKindFilter {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "Tất cả",
+            Self::Text => "Chữ",
+            Self::Photo => "Ảnh",
+            Self::File => "File",
+            Self::Link => "Link",
+            Self::Voice => "Thoại",
+        }
+    }
+
+    fn matches(self, label: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Text => label == "text",
+            Self::Photo => label == "photo",
+            Self::File => label == "file",
+            Self::Link => label == "link",
+            Self::Voice => label == "voice",
+        }
+    }
+}
+
 /// Thống kê 1 thread nhóm.
 #[derive(Debug, Clone, Default)]
 pub struct GroupStats {
-    /// Tổng số tin (DB + RAM, khử trùng theo id).
+    /// Tổng số tin (DB + RAM, khử trùng theo id) trong bộ lọc hiện tại.
     pub total: usize,
     /// Số tin 7 ngày gần nhất.
     pub last_7d: usize,
     /// Phân phối 7 ngày (cũ → mới, 7 bucket).
     pub daily: [usize; 7],
-    /// Top 5 người gửi (tên, số tin).
+    /// Phân phối theo khung giờ 0–23h (giờ địa phương).
+    pub hourly: [usize; 24],
+    /// Số thành viên duy nhất đã nhắn trong phạm vi lọc.
+    pub active_members: usize,
+    /// Số ngày có hoạt động nhắn tin trong phạm vi lọc.
+    pub active_days: usize,
+    /// Trung bình số tin mỗi ngày có hoạt động.
+    pub avg_per_day: f32,
+    /// Top người gửi (tối đa 15: tên, số tin).
     pub top_senders: Vec<(String, usize)>,
-    /// Đếm media: ảnh, file, link, voice.
+    /// Đếm loại tin: văn bản, ảnh/video, file, link, voice.
+    pub texts: usize,
     pub photos: usize,
     pub files: usize,
     pub links: usize,
@@ -29,6 +95,10 @@ pub struct GroupStats {
     pub peak_hour: Option<u8>,
     /// Số tin trong giờ sôi động nhất.
     pub peak_hour_count: usize,
+    /// Bộ lọc thời gian đã dùng để tính bảng thống kê này.
+    pub range: StatsTimeRange,
+    /// Bộ lọc loại nội dung đã dùng.
+    pub kind_filter: StatsKindFilter,
 }
 
 fn classify(kind: MessageKind, link_src: Option<&str>, text: &str) -> &'static str {
@@ -155,28 +225,63 @@ fn merge_lite(
     by_id.into_values().collect()
 }
 
-/// Tính thống kê từ DB (toàn bộ lịch sử đã lưu) + RAM (tin chưa persist).
-/// DB thiếu (mở lỗi) → chỉ dùng RAM; RAM thiếu → chỉ dùng DB.
+/// Tính thống kê đầy đủ (mặc định toàn bộ lịch sử) từ DB + RAM.
 pub fn compute_group_stats(store: Option<&MessageStore>, thread: Option<&Thread>) -> GroupStats {
+    compute_group_stats_filtered(
+        store,
+        thread,
+        StatsTimeRange::AllTime,
+        StatsKindFilter::All,
+        "",
+    )
+}
+
+/// Tính thống kê nhóm có bộ lọc thời gian, loại nội dung và tên thành viên.
+pub fn compute_group_stats_filtered(
+    store: Option<&MessageStore>,
+    thread: Option<&Thread>,
+    range: StatsTimeRange,
+    kind_filter: StatsKindFilter,
+    sender_query: &str,
+) -> GroupStats {
     let now_ms = crate::clock::normalize_ts_ms(chrono::Local::now().timestamp_millis());
     let today_day = crate::clock::local_day(now_ms).unwrap_or(0);
     let week_ago = now_ms - 7 * 86_400_000;
+    let month_ago = now_ms - 30 * 86_400_000;
+    let query_low = sender_query.trim().to_lowercase();
 
-    let mut st = GroupStats::default();
+    let mut st = GroupStats {
+        range,
+        kind_filter,
+        ..Default::default()
+    };
     let msgs = merge_lite(store, thread);
-    st.total = msgs.len();
-    // Hiển thị theo identity (uid), tên chỉ để trình bày — trùng tên không gộp.
     let mut sender_counts: HashMap<String, (String, usize)> = HashMap::new();
+    let mut active_day_set: std::collections::HashSet<i64> = std::collections::HashSet::new();
     let mut hour_counts = [0usize; 24];
 
     for (ident, sender, _text, ts, label) in &msgs {
         let ts_ms = crate::clock::normalize_ts_ms(*ts);
+        let in_range = match range {
+            StatsTimeRange::Today => crate::clock::local_day(ts_ms) == Some(today_day),
+            StatsTimeRange::Days7 => ts_ms >= week_ago && ts_ms <= now_ms,
+            StatsTimeRange::Days30 => ts_ms >= month_ago && ts_ms <= now_ms,
+            StatsTimeRange::AllTime => true,
+        };
+        if !in_range || !kind_filter.matches(label) {
+            continue;
+        }
+        if !query_low.is_empty() && !sender.to_lowercase().contains(&query_low) {
+            continue;
+        }
+
+        st.total += 1;
         match *label {
             "photo" => st.photos += 1,
             "file" => st.files += 1,
             "link" => st.links += 1,
             "voice" => st.voices += 1,
-            _ => {}
+            _ => st.texts += 1,
         }
         let key = if ident.trim().is_empty() {
             format!("name:{}", sender)
@@ -192,10 +297,11 @@ pub fn compute_group_stats(store: Option<&MessageStore>, thread: Option<&Thread>
             .entry(key)
             .and_modify(|e| e.1 += 1)
             .or_insert((disp, 1));
-        // last_7d chặn trên now_ms: tin tương lai không lọt vào rolling count
-        // (daily bucket đã loại tin tương lai riêng).
         if ts_ms >= week_ago && ts_ms <= now_ms {
             st.last_7d += 1;
+        }
+        if let Some(d) = crate::clock::local_day(ts_ms) {
+            active_day_set.insert(d);
         }
         if let Some(b) = day_bucket(ts_ms, today_day) {
             st.daily[b] += 1;
@@ -205,9 +311,18 @@ pub fn compute_group_stats(store: Option<&MessageStore>, thread: Option<&Thread>
         }
     }
 
+    st.active_members = sender_counts.len();
+    st.active_days = active_day_set.len();
+    st.avg_per_day = if st.active_days > 0 {
+        st.total as f32 / st.active_days as f32
+    } else {
+        0.0
+    };
+    st.hourly = hour_counts;
+
     let mut senders: Vec<(String, usize)> = sender_counts.into_values().collect();
     senders.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    senders.truncate(5);
+    senders.truncate(15);
     st.top_senders = senders;
 
     let (peak_h, peak_c) = hour_counts
