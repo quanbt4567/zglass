@@ -58,7 +58,7 @@ pub const MAP_HTTP_TIMEOUT_SECS: u64 = 10;
 pub const MAP_USER_AGENT: &str = concat!(
     "zglass/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/ctdoteam1110/zglass)"
+    " (+https://github.com/quanbt4567/zglass)"
 );
 
 /// Structured geographic location attached to or extracted from a chat message.

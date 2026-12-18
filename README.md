@@ -35,20 +35,24 @@ Client Zalo Desktop thuần **Rust** (`eframe`/`egui` + `ratatui`), kết nối 
 
 ## ⚡ Hiệu năng thực tế
 
-| Chỉ số (Windows 11) | Zalo PC (Electron) | ZGlass (Rust Native) |
+| Chỉ số (Windows 11, x64) | Zalo PC (Electron) | ZGlass (Rust Native) |
 | :--- | :--- | :--- |
-| **RAM khi chờ (Working Set)** | 1.800 – 1.975 MB | **~97 MB** *(tiết kiệm >94%)* |
-| **Số tiến trình nền** | 7 tiến trình | **1 tiến trình duy nhất** |
-| **Kích thước binary** | ~136 MB | **~47,6 MB** *(~17,2 MB khi strip symbols)* |
-| **Khởi động cửa sổ** | 2,5 – 4,0 giây | **~0,04 – 0,15 giây** |
+| **RAM khi chờ / chat thường** | 850 – 1.900 MB | **~65 – 140 MB** *(tùy cache ảnh/video & Liquid Glass)* |
+| **Số tiến trình nền** | 6 – 8 tiến trình | **1 tiến trình duy nhất** |
+| **Kích thước gói phát hành** | ~136 MB+ | **~67 MB** *(Windows Portable `.exe`)* · **~33 MB** *(macOS `.dmg`)* |
+| **Khởi động cửa sổ** | 2,5 – 5,0 giây | **~0,15 – 0,4 giây** |
 | **Phụ thuộc runtime** | Chromium + Node.js | **Thuần native** (`ffmpeg` tùy chọn khi gọi video) |
+
+> **Điều kiện đo tham khảo:** Windows 11 x64, 1 tài khoản đăng nhập (~50–200 hội thoại trong SQLite, Liquid Glass bật, không bật gọi video/FFmpeg). RAM sẽ tăng tự nhiên khi mở nhiều ảnh HD, video hoặc tải lịch sử dài, và tự giải phóng theo định kỳ qua `mem_compact`.
 
 ---
 
 ## ✨ Tính năng nổi bật
 
-- **Nhắn tin & Media thời gian thực:** Chat 1-1, Nhóm, Cloud của tôi, trả lời trích dẫn, chuyển tiếp, thả cảm xúc (`❤️` hover nhanh), ghim, thu hồi, bình chọn nhóm (Polls), `@mention` chuẩn UTF-16, dán ảnh `Ctrl+V` / `Cmd+V`, gợi ý sticker tiếng Việt và xem trực tiếp PDF/SVG/Word/Excel/PPT/CSV/tệp nén/mã nguồn.
-- **Đồng bộ lịch sử Dual Sync thuần Rust:** Tự động thử iOS Sync V2 thuần Rust ([#274](https://github.com/quanbt4567/zglass/pull/274), không cần Wasmtime mặc định) và chuyển sang Android Sync V1 (RSA-2048 + AES-256 + LZMA2) nếu cần.
+- **Giao diện Liquid Glass GPU & Hình nền cho tất cả đoạn chat:** Kính mờ thời gian thực `eframe`/`glow`, tích hợp sẵn 4 hình nền Liquid Glass thiết kế riêng (dịu giữa, không che chữ) kèm thanh trượt độ phủ làm dịu nền (`10%–80%`).
+- **Trợ lý AI Toàn Cục & AI ngay khung chat:** Tab **✨ AI** đọc toàn bộ hội thoại/tin chưa đọc/nhóm ghim/hẹn giờ và thực hiện lệnh 1 chạm (mở chat, soạn & gửi tin có xác nhận, hẹn giờ, ghim, chuyển mục, đổi hình nền); hỗ trợ Gemini, Claude, OpenAI, Groq, DeepSeek, OpenRouter và Ollama offline.
+- **Nhắn tin, Bảng tin nhóm 4 tab & Media thời gian thực:** Chat 1-1, Nhóm, Cloud của tôi, Bảng tin nhóm (*Tin nhắn đã ghim / Bình chọn / Lịch / Ghi chú*), truy cập nhanh *Xem tin nhắn gốc* cho Ảnh/File/Link, sao chép ảnh thật vào Clipboard (`Ctrl+C`/`Ctrl+V`), `@mention` chuẩn xanh và nghe/ghi âm voice trực tiếp trong app.
+- **Đồng bộ lịch sử Dual Sync thuần Rust:** Tự động thử iOS Sync V2 thuần Rust ([upstream `#274`](https://github.com/ctdoteam1110/ctdozlite/pull/274), không cần Wasmtime mặc định) và chuyển sang Android Sync V1 (RSA-2048 + AES-256 + LZMA2) nếu cần.
 - **Quản lý dữ liệu 3 tầng & Đa tài khoản:** Lưu trữ SQLite WAL tách biệt theo từng tài khoản (`accounts/<uin>_history.db`), phân tách dung lượng **Media / Bộ nhớ đệm / Hệ thống**, dọn dẹp nhanh và đổi thư mục lưu trữ.
 - **Khóa PIN 4 số & Khay hệ thống:** Đặt PIN khóa nhanh (`Ctrl+L`), tự khóa khi máy rảnh/ngủ, ẩn nội dung thông báo; hỗ trợ System Tray trên Windows & Linux.
 - **Gọi thoại & Video 1-1 thuần Rust:** Báo hiệu cuộc gọi, bắt tay ZRTP, âm thanh `cpal` + `opus` và video H.264 RTP/RTCP không cần `ZaloCall.exe`.
@@ -127,9 +131,9 @@ Trên Windows PowerShell: `$env:CMAKE_POLICY_VERSION_MINIMUM="3.5"; cargo build 
 | **Đỗ Mạnh Cường** | [@cuongdm75](https://github.com/cuongdm75) | Chọn thư mục tải native, tùy chỉnh UI, trả lời trích dẫn, chuyển tiếp tin nhắn & bảo toàn link card |
 | **Trần Đức Thịnh** | [@Fin12n](https://github.com/Fin12n) | Thiết kế lại thẻ tập tin, phát video trực tiếp, cải tiến UI/UX & giải mã Sync V2 protobuf |
 | **hoanglong149** | [@hoanglong149](https://github.com/hoanglong149) | Wasmtime Sync V2, chống thu hồi, tối ưu CPU/RAM, TUI + LLM Agent & cầu nối Telegram ↔ Zalo |
-| **ngxccc · TraiNguyenVan · ducseul · gr219 · GrootTheDeveloper · minhngoc2512 · Leoaxo098 · ziq3 · NamGTitm · Keinamvy · NguyenThoaizippro · thanhtrieunguyen · teexiii · Trinity030-dev · bangpham9706 · khonloi** | Cộng đồng GitHub | Pure-Rust Sync V2 ([`#274`](https://github.com/quanbt4567/zglass/pull/274)), macOS `Cmd+V`/`NSImage` ([`#273`](https://github.com/quanbt4567/zglass/pull/273)), đồng bộ tắt thông báo & `download_dir` ([`#269`](https://github.com/quanbt4567/zglass/pull/269), [`#275`](https://github.com/quanbt4567/zglass/pull/275)), zoom xem ảnh 25%/notch ([`#282`](https://github.com/quanbt4567/zglass/pull/282)), bộ gõ Linux IME, đa tài khoản, album đa tệp, Tray, Twemoji & Polls |
+| **ngxccc · TraiNguyenVan · ducseul · gr219 · GrootTheDeveloper · minhngoc2512 · Leoaxo098 · ziq3 · NamGTitm · Keinamvy · NguyenThoaizippro · thanhtrieunguyen · teexiii · Trinity030-dev · bangpham9706 · khonloi** | Cộng đồng GitHub (upstream `ctdozlite`) | Pure-Rust Sync V2 ([`#274`](https://github.com/ctdoteam1110/ctdozlite/pull/274)), macOS `Cmd+V`/`NSImage` ([`#273`](https://github.com/ctdoteam1110/ctdozlite/pull/273)), đồng bộ tắt thông báo & `download_dir` ([`#269`](https://github.com/ctdoteam1110/ctdozlite/pull/269), [`#275`](https://github.com/ctdoteam1110/ctdozlite/pull/275)), zoom xem ảnh 25%/notch ([`#282`](https://github.com/ctdoteam1110/ctdozlite/pull/282)), bộ gõ Linux IME, đa tài khoản, album đa tệp, Tray, Twemoji & Polls |
 
-👉 Danh sách vinh danh đầy đủ **124+ thành viên** đóng góp mã nguồn, kiểm thử và báo lỗi: **[Bảng vàng Contributors](https://zglass.quanbt.dev/contributors.html)**.
+👉 Danh sách đóng góp đầy đủ trên **[GitHub Contributors](https://github.com/quanbt4567/zglass/graphs/contributors)** và dự án gốc **[ctdoteam1110/ctdozlite](https://github.com/ctdoteam1110/ctdozlite)**.
 
 ---
 
