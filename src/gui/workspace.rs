@@ -383,13 +383,16 @@ impl ZaloGuiApp {
             .threads
             .get(self.selected_thread_index)
             .map(|t| (t.id.clone(), t.avatar.clone()));
-        let active_wp_tex = if let Some((ref wp_tid, ref wp_ava)) = active_wp_meta {
-            let wp_src = self
-                .settings
-                .chat_wallpapers
-                .get(wp_tid)
-                .filter(|p| !p.trim().is_empty())
-                .cloned()
+        let active_wp_tex = {
+            let wp_src = active_wp_meta
+                .as_ref()
+                .and_then(|(wp_tid, _)| {
+                    self.settings
+                        .chat_wallpapers
+                        .get(wp_tid)
+                        .filter(|p| !p.trim().is_empty())
+                        .cloned()
+                })
                 .or_else(|| {
                     let g = self.settings.global_wallpaper_path.trim();
                     if g.is_empty() {
@@ -410,24 +413,28 @@ impl ZaloGuiApp {
                     self.resolve_local_wallpaper_texture(ctx, src)
                 }
             } else if self.settings.use_avatar_as_wallpaper {
-                wp_ava.as_deref().and_then(|url| {
-                    let clean = url.trim();
-                    if clean.is_empty() || clean.ends_with("/default") {
-                        return None;
-                    }
-                    if let Some(hd_key) = self.request_hd_texture(clean) {
-                        if let Some(t) = self.sticker_textures.get(&hd_key) {
-                            return Some(t.clone());
+                active_wp_meta
+                    .as_ref()
+                    .and_then(|(_, wp_ava)| wp_ava.as_deref())
+                    .and_then(|url| {
+                        let clean = url.trim();
+                        if clean.is_empty() || clean.ends_with("/default") {
+                            return None;
                         }
-                    }
-                    avatar_cache_key(clean).and_then(|k| self.sticker_textures.get(&k).cloned())
-                })
+                        if let Some(hd_key) = self.request_hd_texture(clean) {
+                            if let Some(t) = self.sticker_textures.get(&hd_key) {
+                                return Some(t.clone());
+                            }
+                        }
+                        avatar_cache_key(clean)
+                            .and_then(|k| self.sticker_textures.get(&k).cloned())
+                    })
             } else {
                 None
             }
-        } else {
-            None
         };
+        let wp_scrim_alpha =
+            (self.settings.wallpaper_dim.clamp(0.10_f32, 0.80_f32) * 255.0).round() as u8;
 
         if pal.is_glass {
             let bg_rect = ctx.available_rect();
@@ -441,9 +448,9 @@ impl ZaloGuiApp {
                     let uv = super::messages::cover_uv_for(ts.x, ts.y, target_aspect);
                     bg_painter.image(tex.id(), bg_rect, uv, Color32::WHITE);
                     let scrim = if pal.is_dark {
-                        Color32::from_rgba_unmultiplied(10, 12, 18, 114)
+                        Color32::from_rgba_unmultiplied(10, 12, 18, wp_scrim_alpha)
                     } else {
-                        Color32::from_rgba_unmultiplied(246, 249, 255, 114)
+                        Color32::from_rgba_unmultiplied(246, 249, 255, wp_scrim_alpha)
                     };
                     bg_painter.rect_filled(bg_rect, Rounding::ZERO, scrim);
                 }
@@ -3391,7 +3398,10 @@ impl ZaloGuiApp {
         let mut view_profile_member: Option<String> = None;
         let mut open_drawer_avatar: Option<(String, String, String)> = None;
         let mut pick_drawer_wallpaper_for: Option<String> = None;
+        let mut pick_global_wallpaper = false;
+        let mut apply_thread_wp_globally: Option<String> = None;
         let mut clear_drawer_wallpaper_for: Option<String> = None;
+        let mut clear_global_wallpaper = false;
         let mut kick_group_member: Option<(String, String, String)> = None;
         let mut block_group_member: Option<(String, String, String)> = None;
         let mut unblock_group_member: Option<(String, String, String)> = None;
@@ -4378,28 +4388,28 @@ impl ZaloGuiApp {
                                         }
                                     });
                                     ui.add_space(6.0);
-                                    let has_custom_wp = self
+                                    let thread_wp_path = self
                                         .settings
                                         .chat_wallpapers
                                         .get(d_id)
-                                        .is_some_and(|p| !p.trim().is_empty());
+                                        .filter(|p| !p.trim().is_empty())
+                                        .cloned();
+                                    let has_custom_wp = thread_wp_path.is_some();
+                                    let has_global_wp =
+                                        !self.settings.global_wallpaper_path.trim().is_empty();
                                     ui.horizontal(|ui| {
                                         ui.add_space(pad_x);
                                         ui.spacing_mut().item_spacing.x = 6.0;
-                                        let wp_w = if has_custom_wp {
-                                            ((content_w - 6.0) * 0.58).max(90.0)
-                                        } else {
-                                            content_w
-                                        };
+                                        let half_w = ((content_w - 6.0) * 0.5).max(80.0);
                                         if ui
                                             .add_sized(
-                                                Vec2::new(wp_w, 28.0),
+                                                Vec2::new(half_w, 28.0),
                                                 egui::Button::new(
                                                     RichText::new(format!(
-                                                        "{} Đổi ảnh nền",
+                                                        "{} Nền chat này",
                                                         lucide::IMAGE
                                                     ))
-                                                    .size(11.0)
+                                                    .size(10.8)
                                                     .color(pal.text_primary),
                                                 )
                                                 .fill(pal.bg_elevated)
@@ -4407,36 +4417,118 @@ impl ZaloGuiApp {
                                                 .rounding(Rounding::same(8.0)),
                                             )
                                             .on_hover_cursor(CursorIcon::PointingHand)
-                                            .on_hover_text("Chọn ảnh nền riêng cho cuộc trò chuyện này")
+                                            .on_hover_text("Chọn hình nền riêng cho cuộc trò chuyện này")
                                             .clicked()
                                         {
                                             pick_drawer_wallpaper_for = Some(d_id.clone());
                                         }
-                                        if has_custom_wp {
-                                            let clr_w = (content_w - wp_w - 6.0).max(60.0);
-                                            if ui
-                                                .add_sized(
-                                                    Vec2::new(clr_w, 28.0),
-                                                    egui::Button::new(
-                                                        RichText::new("Xóa nền")
-                                                            .size(11.0)
-                                                            .color(pal.danger_text),
-                                                    )
-                                                    .fill(pal.soft_tint(pal.danger))
-                                                    .stroke(Stroke::new(
-                                                        1.0_f32,
-                                                        pal.soft_stroke(pal.danger),
+                                        if ui
+                                            .add_sized(
+                                                Vec2::new(half_w, 28.0),
+                                                egui::Button::new(
+                                                    RichText::new(format!(
+                                                        "{} Nền tất cả chat",
+                                                        lucide::SPARKLES
                                                     ))
-                                                    .rounding(Rounding::same(8.0)),
+                                                    .size(10.8)
+                                                    .color(pal.primary_hover),
                                                 )
-                                                .on_hover_cursor(CursorIcon::PointingHand)
-                                                .on_hover_text("Xóa ảnh nền riêng của hội thoại này")
-                                                .clicked()
-                                            {
-                                                clear_drawer_wallpaper_for = Some(d_id.clone());
-                                            }
+                                                .fill(pal.soft_tint(pal.primary))
+                                                .stroke(Stroke::new(
+                                                    1.0_f32,
+                                                    pal.soft_stroke(pal.primary),
+                                                ))
+                                                .rounding(Rounding::same(8.0)),
+                                            )
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .on_hover_text(
+                                                "Chọn một hình nền áp dụng cho tất cả các đoạn chat",
+                                            )
+                                            .clicked()
+                                        {
+                                            pick_global_wallpaper = true;
                                         }
                                     });
+                                    if has_custom_wp || has_global_wp {
+                                        ui.add_space(5.0);
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(pad_x);
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            if let Some(ref wp_path) = thread_wp_path {
+                                                let w_left = ((content_w - 6.0) * 0.62).max(90.0);
+                                                let w_right = (content_w - w_left - 6.0).max(56.0);
+                                                if ui
+                                                    .add_sized(
+                                                        Vec2::new(w_left, 26.0),
+                                                        egui::Button::new(
+                                                            RichText::new("Áp dụng cho tất cả")
+                                                                .size(10.6)
+                                                                .color(pal.text_primary),
+                                                        )
+                                                        .fill(pal.bg_elevated)
+                                                        .stroke(Stroke::new(1.0_f32, pal.border))
+                                                        .rounding(Rounding::same(7.0)),
+                                                    )
+                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                    .on_hover_text(
+                                                        "Dùng hình nền của hội thoại này cho toàn bộ các đoạn chat",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    apply_thread_wp_globally =
+                                                        Some(wp_path.clone());
+                                                }
+                                                if ui
+                                                    .add_sized(
+                                                        Vec2::new(w_right, 26.0),
+                                                        egui::Button::new(
+                                                            RichText::new("Xóa riêng")
+                                                                .size(10.6)
+                                                                .color(pal.danger_text),
+                                                        )
+                                                        .fill(pal.soft_tint(pal.danger))
+                                                        .stroke(Stroke::new(
+                                                            1.0_f32,
+                                                            pal.soft_stroke(pal.danger),
+                                                        ))
+                                                        .rounding(Rounding::same(7.0)),
+                                                    )
+                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                    .on_hover_text("Xóa ảnh nền riêng của hội thoại này")
+                                                    .clicked()
+                                                {
+                                                    clear_drawer_wallpaper_for = Some(d_id.clone());
+                                                }
+                                            } else if has_global_wp {
+                                                if ui
+                                                    .add_sized(
+                                                        Vec2::new(content_w, 26.0),
+                                                        egui::Button::new(
+                                                            RichText::new(format!(
+                                                                "{} Xóa hình nền tất cả đoạn chat",
+                                                                lucide::X
+                                                            ))
+                                                            .size(10.6)
+                                                            .color(pal.danger_text),
+                                                        )
+                                                        .fill(pal.soft_tint(pal.danger))
+                                                        .stroke(Stroke::new(
+                                                            1.0_f32,
+                                                            pal.soft_stroke(pal.danger),
+                                                        ))
+                                                        .rounding(Rounding::same(7.0)),
+                                                    )
+                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                    .on_hover_text(
+                                                        "Gỡ hình nền chung đang áp dụng cho mọi đoạn chat",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    clear_global_wallpaper = true;
+                                                }
+                                            }
+                                        });
+                                    }
                                     if !d_is_cloud && !d_is_self && !self.settings.hidden_threads.contains(d_id) {
                                         let is_in_other = self.is_thread_archived(d_id, d_is_group);
                                         ui.add_space(6.0);
@@ -7138,10 +7230,24 @@ impl ZaloGuiApp {
         if let Some(tid) = pick_drawer_wallpaper_for {
             self.trigger_pick_wallpaper(ctx, PickPurpose::ThreadWallpaper(tid));
         }
+        if pick_global_wallpaper {
+            self.trigger_pick_wallpaper(ctx, PickPurpose::GlobalWallpaper);
+        }
+        if let Some(wp_path) = apply_thread_wp_globally {
+            self.settings.global_wallpaper_path = wp_path;
+            self.settings.chat_wallpapers.clear();
+            self.settings.save();
+            self.show_toast("Đã áp dụng hình nền này cho tất cả đoạn chat");
+        }
         if let Some(tid) = clear_drawer_wallpaper_for {
             self.settings.chat_wallpapers.remove(&tid);
             self.settings.save();
             self.show_toast("Đã xóa ảnh nền riêng của cuộc trò chuyện");
+        }
+        if clear_global_wallpaper {
+            self.settings.global_wallpaper_path.clear();
+            self.settings.save();
+            self.show_toast("Đã xóa hình nền chung cho tất cả đoạn chat");
         }
         if let Some((group_id, member_id, member_name)) = kick_group_member {
             if let Some(tx) = WORKER_TX.get() {
@@ -7215,9 +7321,9 @@ impl ZaloGuiApp {
                                 Color32::WHITE,
                             );
                             let scrim = if pal.is_dark {
-                                Color32::from_rgba_unmultiplied(10, 12, 18, 130)
+                                Color32::from_rgba_unmultiplied(10, 12, 18, wp_scrim_alpha)
                             } else {
-                                Color32::from_rgba_unmultiplied(246, 249, 255, 130)
+                                Color32::from_rgba_unmultiplied(246, 249, 255, wp_scrim_alpha)
                             };
                             ui.painter()
                                 .rect_filled(central_rect, Rounding::ZERO, scrim);

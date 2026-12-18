@@ -2852,8 +2852,9 @@ impl ZaloGuiApp {
                 let path_str = dir_path.display().to_string();
                 self.wallpaper_textures.remove(&path_str);
                 self.settings.global_wallpaper_path = path_str;
+                self.settings.chat_wallpapers.clear();
                 self.settings.save();
-                self.show_toast("Đã đặt ảnh nền trò chuyện chung");
+                self.show_toast("Đã đặt hình nền cho tất cả đoạn chat");
             }
             PickPurpose::ThreadWallpaper(tid) => {
                 let path_str = dir_path.display().to_string();
@@ -5556,19 +5557,183 @@ impl ZaloGuiApp {
                                             settings_section_header(
                                                 ui,
                                                 inner_w,
-                                                "Hình nền trò chuyện",
-                                                Some("Ảnh nền hiển thị phía sau khung chat và làm nổi hiệu ứng kính mờ Liquid Glass"),
+                                                "Hình nền cho tất cả đoạn chat",
+                                                Some("Đặt một hình nền chung cho toàn bộ cuộc trò chuyện (làm nổi bật hiệu ứng kính mờ Liquid Glass)"),
                                                 None,
                                                 pal,
                                             );
                                             settings_card_frame(pal).show(ui, |ui| {
                                                 ui.set_min_width(card_w);
                                                 ui.set_max_width(card_w);
+                                                let global_wp = self
+                                                    .settings
+                                                    .global_wallpaper_path
+                                                    .trim()
+                                                    .to_string();
+                                                let custom_count = self
+                                                    .settings
+                                                    .chat_wallpapers
+                                                    .values()
+                                                    .filter(|p| !p.trim().is_empty())
+                                                    .count();
+                                                if !global_wp.is_empty() {
+                                                    let preview_tex = {
+                                                        let low = global_wp.to_ascii_lowercase();
+                                                        if low.starts_with("http://")
+                                                            || low.starts_with("https://")
+                                                        {
+                                                            self.request_hd_texture(&global_wp)
+                                                                .and_then(|k| {
+                                                                    self.sticker_textures
+                                                                        .get(&k)
+                                                                        .cloned()
+                                                                })
+                                                        } else {
+                                                            self.resolve_local_wallpaper_texture(
+                                                                ctx, &global_wp,
+                                                            )
+                                                        }
+                                                    };
+                                                    let short_name =
+                                                        std::path::Path::new(&global_wp)
+                                                            .file_name()
+                                                            .and_then(|n| n.to_str())
+                                                            .map(|s| s.to_string())
+                                                            .unwrap_or_else(|| global_wp.clone());
+                                                    ui.horizontal(|ui| {
+                                                        ui.spacing_mut().item_spacing.x = 12.0;
+                                                        let thumb_sz = Vec2::new(92.0, 56.0);
+                                                        let (thumb_rect, _) = ui.allocate_exact_size(
+                                                            thumb_sz,
+                                                            Sense::hover(),
+                                                        );
+                                                        ui.painter().rect_filled(
+                                                            thumb_rect,
+                                                            Rounding::same(8.0),
+                                                            pal.bg_input_track,
+                                                        );
+                                                        if let Some(ref tex) = preview_tex {
+                                                            let ts = tex.size_vec2();
+                                                            if ts.x > 0.0 && ts.y > 0.0 {
+                                                                let uv = super::messages::cover_uv_for(
+                                                                    ts.x,
+                                                                    ts.y,
+                                                                    thumb_sz.x / thumb_sz.y,
+                                                                );
+                                                                ui.painter().image(
+                                                                    tex.id(),
+                                                                    thumb_rect,
+                                                                    uv,
+                                                                    Color32::WHITE,
+                                                                );
+                                                            }
+                                                        }
+                                                        ui.painter().rect_stroke(
+                                                            thumb_rect,
+                                                            Rounding::same(8.0),
+                                                            Stroke::new(1.0_f32, pal.border),
+                                                        );
+                                                        ui.vertical(|ui| {
+                                                            ui.label(
+                                                                RichText::new("Ảnh nền đang áp dụng cho tất cả đoạn chat")
+                                                                    .size(12.2)
+                                                                    .strong()
+                                                                    .color(pal.text_primary),
+                                                            );
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(&short_name)
+                                                                        .size(11.0)
+                                                                        .color(pal.text_secondary),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                            if custom_count > 0 {
+                                                                ui.label(
+                                                                    RichText::new(format!(
+                                                                        "Hiện có {custom_count} đoạn chat đang dùng nền riêng"
+                                                                    ))
+                                                                    .size(10.8)
+                                                                    .color(pal.primary_hover),
+                                                                );
+                                                            }
+                                                        });
+                                                    });
+                                                    ui.add_space(8.0);
+                                                }
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                                                    if settings_btn_primary(
+                                                        ui,
+                                                        format!(
+                                                            "{} Chọn ảnh nền cho tất cả đoạn chat…",
+                                                            lucide::IMAGE
+                                                        ),
+                                                        pal,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        self.trigger_pick_wallpaper(
+                                                            ctx,
+                                                            PickPurpose::GlobalWallpaper,
+                                                        );
+                                                    }
+                                                    if !global_wp.is_empty() && custom_count > 0
+                                                        && settings_btn_secondary(
+                                                            ui,
+                                                            format!(
+                                                                "Áp dụng đồng loạt (xóa {custom_count} nền riêng)"
+                                                            ),
+                                                            pal,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.settings.chat_wallpapers.clear();
+                                                        self.settings.save();
+                                                        self.show_toast(
+                                                            "Đã áp dụng hình nền chung cho tất cả đoạn chat",
+                                                        );
+                                                    }
+                                                    if !global_wp.is_empty()
+                                                        && settings_btn_danger(
+                                                            ui,
+                                                            "Xóa ảnh nền chung",
+                                                            pal,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.settings.global_wallpaper_path.clear();
+                                                        self.settings.save();
+                                                        self.show_toast("Đã xóa ảnh nền chung");
+                                                    }
+                                                });
+                                                settings_row_divider(ui, card_w, pal);
+                                                let mut dim_pct = (self
+                                                    .settings
+                                                    .wallpaper_dim
+                                                    .clamp(0.10_f32, 0.80_f32)
+                                                    * 100.0)
+                                                    .round();
+                                                let dim_lbl = format!("{}%", dim_pct as i32);
+                                                if settings_slider_row(
+                                                    ui,
+                                                    card_w,
+                                                    "Độ phủ làm dịu hình nền (dễ đọc chữ hơn)",
+                                                    &mut dim_pct,
+                                                    (10.0, 80.0, 5.0),
+                                                    &dim_lbl,
+                                                    pal,
+                                                ) {
+                                                    self.settings.wallpaper_dim =
+                                                        (dim_pct / 100.0).clamp(0.10_f32, 0.80_f32);
+                                                    self.settings.save();
+                                                }
+                                                settings_row_divider(ui, card_w, pal);
                                                 if settings_toggle_row(
                                                     ui,
                                                     card_w,
-                                                    "Dùng ảnh đại diện làm hình nền trò chuyện",
-                                                    Some("Tự động lấy ảnh đại diện của nhóm hoặc người chat làm nền khi chưa chọn ảnh riêng"),
+                                                    "Dùng ảnh đại diện làm hình nền khi chưa chọn ảnh",
+                                                    Some("Tự động lấy ảnh đại diện của nhóm hoặc người chat làm nền nếu chưa có ảnh nền chung hay riêng"),
                                                     &mut self.settings.use_avatar_as_wallpaper,
                                                     pal,
                                                 )
@@ -5576,20 +5741,6 @@ impl ZaloGuiApp {
                                                 {
                                                     self.settings.save();
                                                 }
-                                                settings_row_divider(ui, card_w, pal);
-                                                ui.horizontal_wrapped(|ui| {
-                                                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-                                                    if settings_btn_secondary(ui, "Chọn ảnh nền chung…", pal).clicked() {
-                                                        self.trigger_pick_wallpaper(ctx, PickPurpose::GlobalWallpaper);
-                                                    }
-                                                    if !self.settings.global_wallpaper_path.is_empty()
-                                                        && settings_btn_danger(ui, "Xóa ảnh nền chung", pal).clicked()
-                                                    {
-                                                        self.settings.global_wallpaper_path.clear();
-                                                        self.settings.save();
-                                                        self.show_toast("Đã xóa ảnh nền chung");
-                                                    }
-                                                });
                                             });
                                             ui.add_space(16.0);
 
@@ -13404,11 +13555,12 @@ impl ZaloGuiApp {
                                                     ui.close_menu();
                                                 }
                                             }
-                                            if ui.button("Đặt làm ảnh nền chung").clicked() {
+                                            if ui.button("Đặt làm ảnh nền tất cả đoạn chat").clicked() {
                                                 self.settings.global_wallpaper_path =
                                                     viewer.full_url.clone();
+                                                self.settings.chat_wallpapers.clear();
                                                 self.settings.save();
-                                                self.show_toast("Đã đặt làm ảnh nền trò chuyện chung");
+                                                self.show_toast("Đã đặt làm hình nền cho tất cả đoạn chat");
                                                 ui.close_menu();
                                             }
                                         },

@@ -5,6 +5,14 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-18
+
+### Hình nền cho tất cả đoạn chat
+
+- **Đổi hình nền cho tất cả đoạn chat 1 chạm ngay trong bảng Thông tin hội thoại:** Nâng cấp mục ảnh nền thành 2 nút trực quan **Nền chat này** và **Nền tất cả chat**, kèm nút **Áp dụng cho tất cả** (sao chép nền hiện tại cho toàn bộ hội thoại) và **Xóa hình nền tất cả đoạn chat**.
+- **Nâng cấp Cài đặt → Giao diện → Hình nền cho tất cả đoạn chat:** Hiển thị ảnh xem trước (thumbnail) + tên tệp hình nền đang áp dụng, thanh trượt **Độ phủ làm dịu hình nền (`10%–80%`)**, nút **Áp dụng đồng loạt (xóa nền riêng)**, đồng thời tự động hiển thị hình nền chung ngay cả khi chưa chọn đoạn chat nào.
+- **Trình xem ảnh (`Ảnh nền → Đặt làm ảnh nền tất cả đoạn chat`):** Áp dụng ngay ảnh đang xem làm hình nền cho toàn bộ các cuộc trò chuyện.
+
 ## [0.3.5] - 2026-12-18
 
 ### Nâng cấp Trợ lý AI tích hợp (AI Suite)

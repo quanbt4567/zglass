@@ -2038,6 +2038,8 @@ pub(crate) struct AppSettings {
     pub(crate) use_avatar_as_wallpaper: bool,
     #[serde(default)]
     pub(crate) global_wallpaper_path: String,
+    #[serde(default = "default_wallpaper_dim")]
+    pub(crate) wallpaper_dim: f32,
     #[serde(default)]
     pub(crate) chat_wallpapers: HashMap<String, String>,
     pub(crate) font_family: String,
@@ -2162,6 +2164,7 @@ impl Default for AppSettings {
             liquid_glass: true,
             use_avatar_as_wallpaper: false,
             global_wallpaper_path: String::new(),
+            wallpaper_dim: default_wallpaper_dim(),
             chat_wallpapers: HashMap::new(),
             font_family: "default".into(),
             font_scale: 1.0,
@@ -12366,6 +12369,10 @@ fn settings_default_animation_speed() -> f32 {
 
 fn default_scroll_speed() -> f32 {
     2.2
+}
+
+fn default_wallpaper_dim() -> f32 {
+    0.45
 }
 
 pub(super) fn resolve_dark_mode(theme_mode: &str, ctx: &egui::Context) -> bool {
