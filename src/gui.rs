@@ -21,6 +21,7 @@ use crate::logger::{self, FindingLevel, LogEntry, ScanFinding};
 use crate::qr::QrLogin;
 use crate::session::Session;
 
+mod ai_hub;
 mod app_lock_ui;
 pub(crate) mod attachments;
 mod color_emoji;
@@ -1372,6 +1373,8 @@ pub enum GuiEvent {
     GroupSummaryReady { message: String },
     /// Result of an off-UI-thread interactive AI assistant action.
     AiAssistFinished(Result<crate::llm::AiAssistOutput, String>),
+    /// Result of an off-UI-thread Full-Workspace AI Hub turn.
+    AiHubFinished(Result<crate::llm::AiHubResponse, String>),
     /// Result of an off-UI-thread live LLM connectivity test.
     LlmTestFinished(Result<(String, u64), String>),
     /// Result of an off-UI-thread live model discovery request.
@@ -2841,6 +2844,14 @@ pub struct ZaloGuiApp {
     ai_ask_input: String,
     ai_prev_draft: Option<String>,
     ai_meta_label: String,
+    ai_tab_open: bool,
+    ai_hub_scope: crate::llm::AiHubScope,
+    ai_hub_messages: Vec<ai_hub::AiHubChatEntry>,
+    ai_hub_input: String,
+    ai_hub_loading: bool,
+    ai_hub_error: Option<String>,
+    group_board_drawer_open: bool,
+    group_board_tab: u8,
     profile_menu_open: bool,
     sync_popover_open: bool,
     sync_btn_rect: Option<Rect>,
@@ -3394,6 +3405,14 @@ impl ZaloGuiApp {
             ai_ask_input: String::new(),
             ai_prev_draft: None,
             ai_meta_label: String::new(),
+            ai_tab_open: false,
+            ai_hub_scope: crate::llm::AiHubScope::All,
+            ai_hub_messages: Vec::new(),
+            ai_hub_input: String::new(),
+            ai_hub_loading: false,
+            ai_hub_error: None,
+            group_board_drawer_open: false,
+            group_board_tab: 0,
             profile_menu_open: false,
             sync_popover_open: false,
             sync_btn_rect: None,
@@ -5148,6 +5167,80 @@ impl ZaloGuiApp {
                 Err(e) => Err(format!("Không thể khởi tạo runtime AI: {e}")),
             };
             let _ = tx.send(GuiEvent::AiAssistFinished(result));
+            ctx_clone.request_repaint();
+        });
+    }
+
+    /// Download an image URL off the UI thread and write the decoded bitmap/PNG to the OS clipboard.
+    pub(super) fn trigger_copy_image_from_url(
+        &mut self,
+        ctx: &egui::Context,
+        url: String,
+        fallback_url: Option<String>,
+    ) {
+        if url.trim().is_empty() && fallback_url.as_deref().unwrap_or("").trim().is_empty() {
+            self.show_toast("⚠️ Không có đường dẫn ảnh để sao chép");
+            return;
+        }
+        self.show_toast("⏳ Đang sao chép ảnh vào clipboard…");
+        let tx = self.event_tx.clone();
+        let ctx_clone = ctx.clone();
+        std::thread::spawn(move || {
+            let candidates: Vec<String> = [Some(url), fallback_url]
+                .into_iter()
+                .flatten()
+                .filter(|u| !u.trim().is_empty())
+                .collect();
+            let mut last_err = "Không tải được dữ liệu ảnh".to_string();
+            let mut copied = false;
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                if let Ok(client) = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(20))
+                    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                    .build()
+                {
+                    for target in candidates {
+                        let bytes_res: Result<Vec<u8>, String> =
+                            if target.starts_with("http://") || target.starts_with("https://") {
+                                rt.block_on(async {
+                                    let resp = client
+                                        .get(&target)
+                                        .header("Referer", crate::endpoints::CHAT_REFERER)
+                                        .send()
+                                        .await
+                                        .map_err(|e| e.to_string())?
+                                        .error_for_status()
+                                        .map_err(|e| e.to_string())?;
+                                    resp.bytes()
+                                        .await
+                                        .map(|b| b.to_vec())
+                                        .map_err(|e| e.to_string())
+                                })
+                            } else {
+                                std::fs::read(&target).map_err(|e| e.to_string())
+                            };
+                        match bytes_res {
+                            Ok(bytes) => match messages::write_image_bytes_to_clipboard(&bytes) {
+                                Ok(()) => {
+                                    copied = true;
+                                    break;
+                                }
+                                Err(e) => last_err = e,
+                            },
+                            Err(e) => last_err = e,
+                        }
+                    }
+                }
+            }
+            let message = if copied {
+                "✅ Đã sao chép hình ảnh — bạn có thể Ctrl+V dán trực tiếp".to_string()
+            } else {
+                format!("⚠️ Lỗi sao chép ảnh: {last_err}")
+            };
+            let _ = tx.send(GuiEvent::GroupSummaryReady { message });
             ctx_clone.request_repaint();
         });
     }
@@ -9530,6 +9623,32 @@ impl ZaloGuiApp {
                             self.ai_error = Some(err.clone());
                             self.ai_meta_label = "Lỗi kết nối AI".to_string();
                             self.show_toast(format!("⚠️ AI: {err}"));
+                        }
+                    }
+                }
+                GuiEvent::AiHubFinished(res) => {
+                    self.ai_hub_loading = false;
+                    match res {
+                        Ok(resp) => {
+                            self.ai_hub_error = None;
+                            let actions = resp
+                                .actions
+                                .into_iter()
+                                .map(|action| ai_hub::AiHubActionCard {
+                                    action,
+                                    executed: false,
+                                })
+                                .collect();
+                            self.ai_hub_messages.push(ai_hub::AiHubChatEntry {
+                                is_user: false,
+                                text: resp.text,
+                                meta: format!("{} · {} ms", resp.model, resp.latency_ms),
+                                actions,
+                            });
+                        }
+                        Err(err) => {
+                            self.ai_hub_error = Some(err.clone());
+                            self.show_toast(format!("⚠️ AI Toàn Cục: {err}"));
                         }
                     }
                 }

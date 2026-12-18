@@ -884,6 +884,159 @@ pub(super) fn read_clipboard_image_to_png(
     }
 }
 
+/// Write raw image bytes (JPEG/PNG/WebP/GIF) directly to the OS image clipboard
+/// so the user can paste (`Ctrl+V`) the actual image into any app.
+pub(super) fn write_image_bytes_to_clipboard(raw_bytes: &[u8]) -> Result<(), String> {
+    let dyn_img = image::load_from_memory(raw_bytes)
+        .map_err(|e| format!("Không đọc được định dạng ảnh: {e}"))?;
+    let rgba = dyn_img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 || w > 12_000 || h > 12_000 {
+        return Err("Kích thước ảnh không hợp lệ để sao chép".into());
+    }
+    let mut png_buf = Vec::new();
+    {
+        let mut cursor = std::io::Cursor::new(&mut png_buf);
+        dyn_img
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .map_err(|e| format!("Lỗi mã hóa PNG: {e}"))?;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        const CF_DIB: u32 = 8;
+        const GMEM_MOVEABLE: u32 = 0x0002;
+        #[link(name = "user32")]
+        extern "system" {
+            fn EmptyClipboard() -> i32;
+            fn CloseClipboard() -> i32;
+            fn RegisterClipboardFormatA(lpsz_format: *const u8) -> u32;
+            fn SetClipboardData(u_format: u32, h_mem: *mut std::ffi::c_void)
+                -> *mut std::ffi::c_void;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut std::ffi::c_void;
+            fn GlobalLock(h_mem: *mut std::ffi::c_void) -> *mut u8;
+            fn GlobalUnlock(h_mem: *mut std::ffi::c_void) -> i32;
+            fn GlobalFree(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        }
+
+        let pixel_bytes = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| "Ảnh quá lớn để sao chép".to_string())?;
+        let mut dib = Vec::with_capacity(40 + pixel_bytes);
+        dib.extend_from_slice(&40u32.to_le_bytes());
+        dib.extend_from_slice(&(w as i32).to_le_bytes());
+        dib.extend_from_slice(&(h as i32).to_le_bytes());
+        dib.extend_from_slice(&1u16.to_le_bytes());
+        dib.extend_from_slice(&32u16.to_le_bytes());
+        dib.extend_from_slice(&0u32.to_le_bytes());
+        dib.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+        dib.extend_from_slice(&0i32.to_le_bytes());
+        dib.extend_from_slice(&0i32.to_le_bytes());
+        dib.extend_from_slice(&0u32.to_le_bytes());
+        dib.extend_from_slice(&0u32.to_le_bytes());
+        for y in (0..h).rev() {
+            for x in 0..w {
+                let p = rgba.get_pixel(x, y).0;
+                dib.push(p[2]);
+                dib.push(p[1]);
+                dib.push(p[0]);
+                dib.push(p[3]);
+            }
+        }
+
+        unsafe {
+            if !super::attachments::win::try_open_clipboard() {
+                return Err("Không thể mở khay nhớ tạm Windows".into());
+            }
+            EmptyClipboard();
+            let put_buf = |fmt: u32, data: &[u8]| -> bool {
+                let hmem = GlobalAlloc(GMEM_MOVEABLE, data.len());
+                if hmem.is_null() {
+                    return false;
+                }
+                let ptr = GlobalLock(hmem);
+                if ptr.is_null() {
+                    GlobalFree(hmem);
+                    return false;
+                }
+                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
+                GlobalUnlock(hmem);
+                if SetClipboardData(fmt, hmem).is_null() {
+                    GlobalFree(hmem);
+                    return false;
+                }
+                true
+            };
+            let ok_dib = put_buf(CF_DIB, &dib);
+            let cf_png = RegisterClipboardFormatA(b"PNG\0".as_ptr());
+            let ok_png = if cf_png != 0 {
+                put_buf(cf_png, &png_buf)
+            } else {
+                false
+            };
+            CloseClipboard();
+            if ok_dib || ok_png {
+                Ok(())
+            } else {
+                Err("Windows từ chối ghi dữ liệu ảnh vào clipboard".into())
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let tmp = std::env::temp_dir().join(format!("zglass_copy_{now}.png"));
+        std::fs::write(&tmp, &png_buf).map_err(|e| format!("Lỗi ghi tệp tạm: {e}"))?;
+        let tmp_str = tmp.to_string_lossy().to_string();
+        let script = format!(
+            "ObjC.import('AppKit');\
+            var data = $.NSData.dataWithContentsOfFile($( {tmp_str:?} ));\
+            var pb = $.NSPasteboard.generalPasteboard;\
+            pb.clearContents;\
+            pb.setDataForType(data, $.NSPasteboardTypePNG) ? 'ok' : 'err';"
+        );
+        let res = std::process::Command::new("osascript")
+            .args(["-l", "JavaScript", "-e", &script])
+            .output();
+        let _ = std::fs::remove_file(&tmp);
+        match res {
+            Ok(out) if out.status.success() && String::from_utf8_lossy(&out.stdout).contains("ok") => {
+                Ok(())
+            }
+            _ => Err("Không thể ghi ảnh vào clipboard macOS".into()),
+        }
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        use std::io::Write;
+        for (prog, args) in [
+            ("wl-copy", vec!["--type", "image/png"]),
+            ("xclip", vec!["-selection", "clipboard", "-t", "image/png", "-i"]),
+        ] {
+            if let Ok(mut child) = std::process::Command::new(prog)
+                .args(&args)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(&png_buf);
+                }
+                if child.wait().map(|s| s.success()).unwrap_or(false) {
+                    return Ok(());
+                }
+            }
+        }
+        Err("Cần cài wl-copy hoặc xclip để sao chép ảnh trên Linux".into())
+    }
+}
+
 /// Format a URL for clean UI display by stripping tracking query strings (`?_r=1&utm_...`)
 /// and truncating to `max_chars`.
 pub(super) fn clean_display_url(url: &str, max_chars: usize) -> String {
@@ -3946,6 +4099,21 @@ fn render_oa_rich_card(
                             ui.close_menu();
                         }
                         if let Some(u) = primary_url {
+                            if context_menu_item(
+                                ui,
+                                Some(lucide::IMAGE),
+                                "Sao chép ảnh",
+                                &menu_pal,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                action = Some(BubbleAction::CopyImage {
+                                    url: b_url.to_string(),
+                                    fallback_url: Some(u.to_string()),
+                                });
+                                ui.close_menu();
+                            }
                             if context_menu_item(
                                 ui,
                                 Some(lucide::COPY),
@@ -7134,6 +7302,11 @@ pub(super) enum BubbleAction {
         fallback_url: Option<String>,
         title: String,
     },
+    /// Copy actual decoded image pixels to the OS clipboard.
+    CopyImage {
+        url: String,
+        fallback_url: Option<String>,
+    },
     /// Save every photo of an album into a new Downloads subfolder named after today's date.
     SaveAlbum {
         /// Identifies the album so repeat clicks are ignored while it is still saving.
@@ -7589,6 +7762,31 @@ pub(super) fn bubble_context_menu(
                     {
                         action = Some(BubbleAction::Forward);
                         close_menu = true;
+                    }
+
+                    if !vanished {
+                        let photo_copy_url = if is_zalo_photo_message(msg)
+                            || msg.link_src.as_deref() == Some("Hình ảnh Zalo")
+                        {
+                            photo_primary_url(msg)
+                                .or(msg.link_thumb.as_deref())
+                                .or(msg.link_url.as_deref())
+                                .filter(|u| !u.is_empty())
+                                .map(|u| (photo_open_target(msg, u), Some(u.to_string())))
+                        } else {
+                            None
+                        };
+                        if let Some((full_u, fb_u)) = photo_copy_url {
+                            if menu_item(ui, lucide::IMAGE, "Sao chép ảnh", pal.text_primary)
+                                .clicked()
+                            {
+                                action = Some(BubbleAction::CopyImage {
+                                    url: full_u,
+                                    fallback_url: fb_u,
+                                });
+                                close_menu = true;
+                            }
+                        }
                     }
 
                     if !vanished

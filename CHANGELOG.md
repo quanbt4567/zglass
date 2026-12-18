@@ -5,6 +5,15 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-18
+
+### Trợ lý AI Toàn Cục, Bảng tin nhóm 4 tab, Tác vụ nhanh File/Link/Ảnh & Sao chép ảnh thật
+
+- **Tab Trợ lý AI Toàn Cục (`✨` trên thanh điều hướng trái):** Đọc ngữ cảnh toàn bộ ZGlass (tất cả hội thoại, tin chưa đọc, nhóm đã ghim, tin nhắn hẹn giờ, tin đã lưu) theo phạm vi chọn lọc (*Toàn bộ Zalo*, *Tin chưa đọc*, *Hội thoại đã ghim*, *Nhóm chat*, *Hội thoại đang mở*) và đề xuất thẻ thực thi 1 chạm cho các lệnh người dùng yêu cầu (*Mở hội thoại*, *Gửi tin nhắn* kèm nút *Mở & chỉnh trước*, *Hẹn giờ gửi*, *Ghim/Bỏ ghim*, *Chuyển mục Ưu tiên/Khác*, *Đánh dấu đã đọc*, *Lưu Cloud*, *Đổi hình nền Liquid Glass*).
+- **Bảng tin nhóm 4 tab chuẩn Zalo (`Tin nhắn đã ghim` · `Bình chọn` · `Lịch` · `Ghi chú`):** Nhấn *Ghi chú, ghim, bình chọn* trong bảng Thông tin nhóm để xem đầy đủ danh sách thẻ tin đã ghim (kèm ảnh đại diện, ảnh thu nhỏ, thanh dọc xanh và menu `⋯` *Xem tin nhắn gốc / Sao chép / Bỏ ghim*), bình chọn, lịch hẹn giờ và ghi chú.
+- **Xem tin nhắn gốc & Tác vụ nhanh cho Ảnh/Video, File và Link:** Bổ sung menu chuột phải và nút `⋯` ngay tại cột thông tin bên phải (*Xem tin nhắn gốc*, *Sao chép ảnh*, *Tải xuống*, *Mở đường dẫn*, *Sao chép liên kết*, *Đặt làm hình nền*, *Lưu Cloud*).
+- **Sao chép ảnh thật vào Clipboard (`Ctrl+V` dán trực tiếp sang mọi app):** Hỗ trợ sao chép pixel hình ảnh gốc (Windows `CF_DIB` + `PNG`, macOS `NSPasteboardTypePNG`, Linux `wl-copy`/`xclip`) từ chuột phải bong bóng ảnh, Trình xem ảnh (`Ctrl+C`) và mục Ảnh/Video.
+
 ## [0.3.8] - 2026-12-18
 
 ### Sửa lỗi bố cục Bảng Trợ lý AI
