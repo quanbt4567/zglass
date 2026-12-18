@@ -199,6 +199,10 @@ fn resolve_ffmpeg_exe_with(
             }
         }
         if let Some(la) = win_localappdata {
+            let managed = la.join("zglass").join("bin").join("ffmpeg.exe");
+            if is_usable_ffmpeg_file(&managed) {
+                return Some(managed);
+            }
             let link = la.join("Microsoft").join("WinGet").join("Links").join("ffmpeg.exe");
             if is_usable_ffmpeg_file(&link) {
                 return Some(link);
@@ -259,6 +263,26 @@ fn resolve_ffmpeg_exe_with(
     None
 }
 
+/// Return the writable per-user managed `ffmpeg` binary path inside ZGlass's local data directory.
+pub fn managed_ffmpeg_path() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(|la| std::path::PathBuf::from(la).join("zglass").join("bin").join("ffmpeg.exe"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var_os("HOME").map(|h| {
+            std::path::PathBuf::from(h)
+                .join(".local")
+                .join("share")
+                .join("zglass")
+                .join("bin")
+                .join("ffmpeg")
+        })
+    }
+}
+
 /// Resolve the `ffmpeg` executable path from env overrides, sibling binaries, `PATH`, and OS fallbacks.
 pub fn resolve_ffmpeg_exe() -> Option<std::path::PathBuf> {
     let env_overrides = [
@@ -284,6 +308,7 @@ pub fn resolve_ffmpeg_exe() -> Option<std::path::PathBuf> {
         win_programfiles_x86.as_deref(),
         true,
     )
+    .or_else(|| managed_ffmpeg_path().filter(|p| is_usable_ffmpeg_file(p)))
 }
 
 /// Build a `Command` targeting the resolved `ffmpeg` binary (suppressing console flash on Windows).
@@ -397,6 +422,219 @@ pub fn is_ffmpeg_available() -> bool {
         }
     }
     ok
+}
+
+/// Download a portable Windows FFmpeg build into `dest_exe` using bounded streaming I/O (low RAM).
+#[cfg(target_os = "windows")]
+fn download_portable_windows_ffmpeg(dest_exe: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    use std::io::Write;
+    const MAX_ZIP_BYTES: u64 = 260 * 1024 * 1024;
+    const MIRRORS: &[&str] = &[
+        "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+        "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+    ];
+    let parent = dest_exe
+        .parent()
+        .ok_or_else(|| "Không xác định được thư mục lưu FFmpeg.".to_string())?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Không thể tạo thư mục lưu FFmpeg: {e}"))?;
+    let zip_tmp = parent.join("ffmpeg_download.zip.tmp");
+    let exe_tmp = parent.join("ffmpeg.exe.tmp");
+    let _ = std::fs::remove_file(&zip_tmp);
+    let _ = std::fs::remove_file(&exe_tmp);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("Không thể khởi tạo runtime tải FFmpeg: {e}"))?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(180))
+        .user_agent(format!("ZGlass/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("Không thể khởi tạo kết nối tải FFmpeg: {e}"))?;
+
+    let mut last_err = "Không tải được gói FFmpeg từ máy chủ.".to_string();
+    let mut downloaded = false;
+    for url in MIRRORS {
+        let _ = std::fs::remove_file(&zip_tmp);
+        let dl_res: Result<(), String> = rt.block_on(async {
+            let mut resp = client
+                .get(*url)
+                .send()
+                .await
+                .map_err(|e| format!("Lỗi kết nối máy chủ FFmpeg: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("Máy chủ FFmpeg trả lỗi HTTP: {e}"))?;
+            let mut out = std::fs::File::create(&zip_tmp)
+                .map_err(|e| format!("Không thể tạo tệp tạm FFmpeg: {e}"))?;
+            let mut total: u64 = 0;
+            while let Some(chunk) = resp
+                .chunk()
+                .await
+                .map_err(|e| format!("Lỗi đọc dữ liệu tải FFmpeg: {e}"))?
+            {
+                total = total.saturating_add(chunk.len() as u64);
+                if total > MAX_ZIP_BYTES {
+                    return Err("Gói tải FFmpeg vượt quá giới hạn an toàn (260 MB).".to_string());
+                }
+                out.write_all(&chunk)
+                    .map_err(|e| format!("Lỗi ghi tệp tạm FFmpeg: {e}"))?;
+            }
+            out.flush()
+                .map_err(|e| format!("Lỗi hoàn tất tệp tạm FFmpeg: {e}"))?;
+            Ok(())
+        });
+        match dl_res {
+            Ok(()) => {
+                downloaded = true;
+                break;
+            }
+            Err(e) => {
+                last_err = e;
+            }
+        }
+    }
+    if !downloaded {
+        let _ = std::fs::remove_file(&zip_tmp);
+        return Err(last_err);
+    }
+
+    let extract_res: Result<(), String> = (|| {
+        let file = std::fs::File::open(&zip_tmp)
+            .map_err(|e| format!("Không thể mở gói zip FFmpeg: {e}"))?;
+        let mut archive = zip::ZipArchive::new(file)
+            .map_err(|e| format!("Gói zip FFmpeg không hợp lệ: {e}"))?;
+        let mut target_index: Option<usize> = None;
+        for i in 0..archive.len() {
+            if let Ok(entry) = archive.by_index(i) {
+                if let Ok(raw_name) = entry.name() {
+                    let norm = raw_name.replace('\\', "/").to_ascii_lowercase();
+                    if norm.ends_with("/bin/ffmpeg.exe")
+                        || norm == "bin/ffmpeg.exe"
+                        || norm == "ffmpeg.exe"
+                    {
+                        target_index = Some(i);
+                        break;
+                    }
+                }
+            }
+        }
+        let idx = target_index
+            .ok_or_else(|| "Không tìm thấy tệp ffmpeg.exe bên trong gói tải về.".to_string())?;
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| format!("Không thể giải nén ffmpeg.exe: {e}"))?;
+        let mut out = std::fs::File::create(&exe_tmp)
+            .map_err(|e| format!("Không thể tạo tệp ffmpeg.exe: {e}"))?;
+        std::io::copy(&mut entry, &mut out)
+            .map_err(|e| format!("Lỗi giải nén ffmpeg.exe: {e}"))?;
+        out.flush()
+            .map_err(|e| format!("Lỗi lưu tệp ffmpeg.exe: {e}"))?;
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&zip_tmp);
+    if let Err(e) = extract_res {
+        let _ = std::fs::remove_file(&exe_tmp);
+        return Err(e);
+    }
+
+    if dest_exe.exists() {
+        let _ = std::fs::remove_file(dest_exe);
+    }
+    std::fs::rename(&exe_tmp, dest_exe)
+        .map_err(|e| format!("Không thể lưu ffmpeg.exe vào thư mục ZGlass: {e}"))?;
+    if !is_usable_ffmpeg_file(dest_exe) {
+        let _ = std::fs::remove_file(dest_exe);
+        return Err("Tệp ffmpeg.exe sau giải nén không hợp lệ.".to_string());
+    }
+    Ok(dest_exe.to_path_buf())
+}
+
+/// Automatically install FFmpeg off the UI thread so Camera works out of the box without CLI commands.
+pub fn install_ffmpeg_auto() -> Result<std::path::PathBuf, String> {
+    if is_ffmpeg_available() {
+        if let Some(p) = resolve_ffmpeg_exe() {
+            let _ = list_media_devices_nonblocking(true);
+            return Ok(p);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut portable_err = String::new();
+        if let Some(dest) = managed_ffmpeg_path() {
+            match download_portable_windows_ffmpeg(&dest) {
+                Ok(path) if is_ffmpeg_available() => {
+                    let _ = list_media_devices_nonblocking(true);
+                    return Ok(path);
+                }
+                Ok(_) => {
+                    portable_err = "Đã giải nén FFmpeg nhưng kiểm tra chạy thử thất bại.".to_string();
+                }
+                Err(e) => {
+                    portable_err = e;
+                }
+            }
+        }
+
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("winget");
+        cmd.args([
+            "install",
+            "-e",
+            "--id",
+            "Gyan.FFmpeg",
+            "--accept-source-agreements",
+            "--accept-package-agreements",
+            "--silent",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0800_0000);
+        if let Ok(status) = cmd.status() {
+            if status.success() && is_ffmpeg_available() {
+                if let Some(found) = resolve_ffmpeg_exe() {
+                    let _ = list_media_devices_nonblocking(true);
+                    return Ok(found);
+                }
+            }
+        }
+        Err(if portable_err.is_empty() {
+            "Không thể tự động tải hoặc cài đặt FFmpeg. Vui lòng kiểm tra kết nối mạng và thử lại.".to_string()
+        } else {
+            format!("{portable_err} (Đã thử dự phòng qua winget nhưng không thành công).")
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew", "brew"]
+            .into_iter()
+            .find(|b| *b == "brew" || std::path::Path::new(b).is_file())
+            .unwrap_or("brew");
+        let status = std::process::Command::new(brew)
+            .args(["install", "ffmpeg"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        match status {
+            Ok(st) if st.success() && is_ffmpeg_available() => {
+                if let Some(found) = resolve_ffmpeg_exe() {
+                    let _ = list_media_devices_nonblocking(true);
+                    return Ok(found);
+                }
+            }
+            _ => {}
+        }
+        Err("Không thể tự động cài FFmpeg qua Homebrew. Hãy mở Terminal và chạy: brew install ffmpeg".to_string())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Err("Trên Linux, hãy cài FFmpeg bằng trình quản lý gói: sudo apt install ffmpeg (hoặc dnf / pacman).".to_string())
+    }
 }
 fn probe_media_devices_sync() -> (Vec<String>, Vec<String>) {
     let mut mics = Vec::new();

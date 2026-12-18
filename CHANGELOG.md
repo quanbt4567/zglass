@@ -5,6 +5,14 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.3.12] - 2026-12-18
+
+### Tự động cài FFmpeg 1 chạm cho Camera
+
+- **Pop-up cài đặt FFmpeg 1 chạm thân thiện:** Khi người dùng bật Camera hoặc gọi video trên máy chưa cài FFmpeg, ZGlass hiển thị hộp thoại Liquid Glass rõ ràng thay vì thông báo dòng lệnh `winget`, chỉ cần bấm **"⬇ Tự động cài FFmpeg ngay"** để tải và cài đặt hoàn toàn tự động (chạy nền, không chặn nhắn tin).
+- **Cài đặt gọn nhẹ, không cần quyền Admin (Windows):** Tải luồng trực tiếp xuống đĩa (~64 KB RAM đệm) từ nguồn chính thức (`gyan.dev` / dự phòng `BtbN/FFmpeg-Builds` trên GitHub và `winget`), giải nén duy nhất tệp `ffmpeg.exe` vào `%LOCALAPPDATA%\zglass\bin\ffmpeg.exe`, tự động nhận diện và quét lại Camera ngay lập tức mà không cần khởi động lại ZGlass.
+- **Trạng thái & nút cài FFmpeg trong Cài đặt:** Bổ sung mục **Thành phần Camera (FFmpeg)** ngay trong `Cài đặt → Âm thanh & Video cuộc gọi` hiển thị trạng thái sẵn sàng hoặc nút 1 chạm **"⬇ Tự động cài FFmpeg"**.
+
 ## [0.3.11] - 2026-12-18
 
 ### Hướng dẫn Spotlight trỏ trực tiếp & Thống kê nhóm nâng cao có bộ lọc

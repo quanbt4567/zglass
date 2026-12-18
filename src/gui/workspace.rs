@@ -1083,6 +1083,7 @@ impl ZaloGuiApp {
             self.render_settings_modal(ctx, pal);
             self.render_hidden_pin_modal(ctx, pal);
             self.render_onboarding_modal(ctx, pal);
+            self.render_ffmpeg_install_modal(ctx, pal);
             return;
         }
         if self.feed_modal_open {
@@ -1104,6 +1105,7 @@ impl ZaloGuiApp {
             self.render_settings_modal(ctx, pal);
             self.render_hidden_pin_modal(ctx, pal);
             self.render_onboarding_modal(ctx, pal);
+            self.render_ffmpeg_install_modal(ctx, pal);
             return;
         }
         if self.ai_tab_open {
@@ -1125,6 +1127,7 @@ impl ZaloGuiApp {
             self.render_settings_modal(ctx, pal);
             self.render_hidden_pin_modal(ctx, pal);
             self.render_onboarding_modal(ctx, pal);
+            self.render_ffmpeg_install_modal(ctx, pal);
             return;
         }
         // 2. CONVERSATION LIST SIDEBAR (Responsive width, auto-adapts on resize)
@@ -13896,6 +13899,7 @@ impl ZaloGuiApp {
         self.render_settings_modal(ctx, pal);
         self.render_hidden_pin_modal(ctx, pal);
         self.render_onboarding_modal(ctx, pal);
+        self.render_ffmpeg_install_modal(ctx, pal);
 
         if let Some((del_idx, del_tid, del_name, del_is_group, del_last_id)) =
             self.pending_delete_thread.clone()

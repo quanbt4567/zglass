@@ -1380,6 +1380,8 @@ pub enum GuiEvent {
     LlmTestFinished(Result<(String, u64), String>),
     /// Result of an off-UI-thread live model discovery request.
     LlmModelsFetched(Result<Vec<String>, String>),
+    /// Result of an off-UI-thread automatic FFmpeg installation for Camera support.
+    FfmpegInstallFinished(Result<String, String>),
     /// Danh sách script của thread đã nạp từ SQLite off-UI-thread (`INV-3`).
     ThreadScriptsLoaded {
         thread_id: String,
@@ -2858,6 +2860,10 @@ pub struct ZaloGuiApp {
     group_board_tab: u8,
     onboarding_modal_open: bool,
     onboarding_step: usize,
+    ffmpeg_install_modal_open: bool,
+    ffmpeg_installing: bool,
+    ffmpeg_install_error: Option<String>,
+    ffmpeg_available_cached: Option<bool>,
     tour_ai_tab_rect: Option<Rect>,
     tour_composer_ai_rect: Option<Rect>,
     tour_info_btn_rect: Option<Rect>,
@@ -3429,6 +3435,10 @@ impl ZaloGuiApp {
             group_board_tab: 0,
             onboarding_modal_open: false,
             onboarding_step: 0,
+            ffmpeg_install_modal_open: false,
+            ffmpeg_installing: false,
+            ffmpeg_install_error: None,
+            ffmpeg_available_cached: None,
             tour_ai_tab_rect: None,
             tour_composer_ai_rect: None,
             tour_info_btn_rect: None,
@@ -4316,15 +4326,39 @@ fn push_thread_chat_notification(
 }
 
 impl ZaloGuiApp {
-    /// Checks FFmpeg availability and discovered camera devices, displaying a distinct toast
-    /// when FFmpeg is absent versus when no local camera device is detected.
+    /// Trigger automatic background installation of FFmpeg so Camera works with one click.
+    pub(super) fn trigger_ffmpeg_auto_install(&mut self, ctx: &egui::Context) {
+        if self.ffmpeg_installing {
+            return;
+        }
+        self.ffmpeg_installing = true;
+        self.ffmpeg_install_error = None;
+        self.show_toast("⏳ Đang tự động tải & cài đặt FFmpeg cho Camera (chạy nền)…");
+        let tx = self.event_tx.clone();
+        let ctx_clone = ctx.clone();
+        std::thread::spawn(move || {
+            let res = crate::media::install_ffmpeg_auto().map(|p| p.display().to_string());
+            let _ = tx.send(GuiEvent::FfmpegInstallFinished(res));
+            ctx_clone.request_repaint();
+        });
+    }
+
+    /// Checks FFmpeg availability and discovered camera devices, displaying a 1-click installer modal
+    /// when FFmpeg is absent versus a toast when no local camera device is detected.
     pub(super) fn probe_local_camera_readiness(&mut self, call_start: bool) -> CameraReadiness {
         let ff_ok = crate::media::is_ffmpeg_available();
+        self.ffmpeg_available_cached = Some(ff_ok);
         if !ff_ok {
-            let msg = if call_start {
-                "⚠️ Không tìm thấy ffmpeg để bật Camera (cài bằng: winget install Gyan.FFmpeg hoặc đặt FFMPEG_PATH)"
+            self.ffmpeg_install_modal_open = true;
+            if !self.ffmpeg_installing {
+                self.ffmpeg_install_error = None;
+            }
+            let msg = if self.ffmpeg_installing {
+                "⏳ Đang cài đặt FFmpeg cho Camera — vui lòng chờ trong giây lát…"
+            } else if call_start {
+                "📷 Cần cài FFmpeg để bật Camera — bấm \"Tự động cài ngay\" trên hộp thoại"
             } else {
-                "⚠️ Cần cài đặt ffmpeg để bật Camera (winget install Gyan.FFmpeg hoặc đặt FFMPEG_PATH)"
+                "📷 Cần cài FFmpeg để bật Camera — bấm \"Tự động cài ngay\""
             };
             self.show_toast(msg);
             return CameraReadiness::MissingFfmpeg;
@@ -9703,6 +9737,26 @@ impl ZaloGuiApp {
                         }
                         Err(err) => {
                             self.show_toast(format!("⚠️ {err}"));
+                        }
+                    }
+                }
+                GuiEvent::FfmpegInstallFinished(res) => {
+                    self.ffmpeg_installing = false;
+                    match res {
+                        Ok(_path) => {
+                            self.ffmpeg_available_cached = Some(true);
+                            self.ffmpeg_install_modal_open = false;
+                            self.ffmpeg_install_error = None;
+                            let _ = crate::media::list_media_devices_nonblocking(true);
+                            self.show_toast(
+                                "✅ Đã cài đặt FFmpeg xong — Camera đã sẵn sàng sử dụng!",
+                            );
+                        }
+                        Err(err) => {
+                            self.ffmpeg_available_cached = Some(false);
+                            self.ffmpeg_install_error = Some(err.clone());
+                            self.ffmpeg_install_modal_open = true;
+                            self.show_toast(format!("⚠️ Cài FFmpeg chưa thành công: {err}"));
                         }
                     }
                 }

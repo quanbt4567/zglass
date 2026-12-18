@@ -3740,6 +3740,91 @@ impl ZaloGuiApp {
                                                                     }
                                                                 }
                                                                 settings_row_divider(ui, card_w, pal);
+                                                                let ff_ready = *self
+                                                                    .ffmpeg_available_cached
+                                                                    .get_or_insert_with(crate::media::is_ffmpeg_available);
+                                                                ui.allocate_ui(Vec2::new(card_w, 34.0), |ui| {
+                                                                    ui.set_width(card_w);
+                                                                    ui.horizontal(|ui| {
+                                                                        ui.vertical(|ui| {
+                                                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                                                            ui.label(
+                                                                                RichText::new(format!(
+                                                                                    "{} Thành phần Camera (FFmpeg)",
+                                                                                    lucide::VIDEO
+                                                                                ))
+                                                                                .color(pal.text_primary)
+                                                                                .size(12.5)
+                                                                                .strong(),
+                                                                            );
+                                                                            if ff_ready {
+                                                                                ui.label(
+                                                                                    RichText::new("✓ Đã sẵn sàng — có thể bật Camera khi gọi video")
+                                                                                        .color(pal.accent_online)
+                                                                                        .size(11.0),
+                                                                                );
+                                                                            } else if self.ffmpeg_installing {
+                                                                                ui.horizontal(|ui| {
+                                                                                    ui.spinner();
+                                                                                    ui.label(
+                                                                                        RichText::new("Đang tự động tải & cài đặt FFmpeg…")
+                                                                                            .color(pal.primary)
+                                                                                            .size(11.0),
+                                                                                    );
+                                                                                });
+                                                                            } else {
+                                                                                ui.label(
+                                                                                    RichText::new("Chưa cài đặt — bấm nút bên phải để cài tự động 1 chạm")
+                                                                                        .color(pal.warning)
+                                                                                        .size(11.0),
+                                                                                );
+                                                                            }
+                                                                        });
+                                                                        if !ff_ready {
+                                                                            ui.with_layout(
+                                                                                Layout::right_to_left(Align::Center),
+                                                                                |ui| {
+                                                                                    let btn_text = if self.ffmpeg_installing {
+                                                                                        "Đang cài…".to_string()
+                                                                                    } else {
+                                                                                        format!("{} Tự động cài FFmpeg", lucide::DOWNLOAD)
+                                                                                    };
+                                                                                    let btn = egui::Button::new(
+                                                                                        RichText::new(btn_text)
+                                                                                            .size(12.0)
+                                                                                            .strong()
+                                                                                            .color(Color32::WHITE),
+                                                                                    )
+                                                                                    .fill(if self.ffmpeg_installing {
+                                                                                        pal.bg_elevated
+                                                                                    } else {
+                                                                                        pal.primary
+                                                                                    })
+                                                                                    .rounding(Rounding::same(8.0))
+                                                                                    .min_size(Vec2::new(0.0, 28.0));
+                                                                                    if ui
+                                                                                        .add_enabled(!self.ffmpeg_installing, btn)
+                                                                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                                                                        .clicked()
+                                                                                    {
+                                                                                        self.trigger_ffmpeg_auto_install(ctx);
+                                                                                    }
+                                                                                },
+                                                                            );
+                                                                        }
+                                                                    });
+                                                                });
+                                                                if let Some(err) = self.ffmpeg_install_error.as_deref() {
+                                                                    if !ff_ready {
+                                                                        ui.add_space(4.0);
+                                                                        ui.label(
+                                                                            RichText::new(err)
+                                                                                .color(pal.danger_text)
+                                                                                .size(11.0),
+                                                                        );
+                                                                    }
+                                                                }
+                                                                settings_row_divider(ui, card_w, pal);
                                                                 ui.allocate_ui(Vec2::new(card_w, 30.0), |ui| {
                                                                     ui.set_width(card_w);
                                                                     ui.horizontal(|ui| {
@@ -3761,6 +3846,7 @@ impl ZaloGuiApp {
                                                                                     format!("{} Quét lại thiết bị", lucide::REFRESH)
                                                                                 };
                                                                                 if settings_btn_secondary(ui, scan_label, pal).clicked() {
+                                                                                    self.ffmpeg_available_cached = Some(crate::media::is_ffmpeg_available());
                                                                                     let _ = crate::media::list_media_devices_nonblocking(true);
                                                                                     self.stop_mic_monitor();
                                                                                     ctx.request_repaint_after(Duration::from_millis(120));
@@ -19274,4 +19360,237 @@ fn render_image_print_settings_pane(
                 }
             });
         });
+}
+
+impl ZaloGuiApp {
+    /// Renders the friendly 1-click automatic FFmpeg installer modal whenever the user tries to use Camera without FFmpeg.
+    pub(super) fn render_ffmpeg_install_modal(&mut self, ctx: &egui::Context, pal: &ThemePalette) {
+        if !self.ffmpeg_install_modal_open {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.ffmpeg_install_modal_open = false;
+            return;
+        }
+
+        egui::Area::new(egui::Id::new("ffmpeg_install_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let resp = ui.allocate_response(screen.size(), Sense::click());
+                ui.painter().rect_filled(
+                    screen,
+                    Rounding::ZERO,
+                    Color32::from_rgba_unmultiplied(6, 10, 20, 170),
+                );
+                if resp.clicked() {
+                    self.ffmpeg_install_modal_open = false;
+                }
+            });
+
+        let modal_w = (screen.width() - 40.0).clamp(320.0, 440.0);
+        let mut close_now = false;
+        let mut start_install = false;
+        let installing = self.ffmpeg_installing;
+
+        egui::Window::new("ffmpeg_install_dialog")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(Vec2::new(modal_w, 0.0))
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.bg_elevated)
+                    .rounding(Rounding::same(18.0))
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .shadow(egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, 14.0),
+                        blur: 32.0,
+                        spread: 0.0,
+                        color: Color32::from_black_alpha(120),
+                    })
+                    .inner_margin(Margin::same(22.0)),
+            )
+            .show(ctx, |ui| {
+                let inner_w = (modal_w - 44.0).max(240.0);
+                ui.set_width(inner_w);
+
+                ui.horizontal(|ui| {
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                    ui.painter().rect_filled(
+                        icon_rect,
+                        Rounding::same(10.0),
+                        pal.soft_tint(pal.primary),
+                    );
+                    ui.painter().rect_stroke(
+                        icon_rect,
+                        Rounding::same(10.0),
+                        Stroke::new(1.0_f32, pal.soft_stroke(pal.primary)),
+                    );
+                    ui.painter().text(
+                        icon_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        lucide::VIDEO,
+                        egui::FontId::proportional(17.0),
+                        pal.primary,
+                    );
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            RichText::new("Cài thành phần Camera (FFmpeg)")
+                                .size(15.5)
+                                .strong()
+                                .color(pal.text_primary),
+                        );
+                        ui.label(
+                            RichText::new("Tự động cài 1 chạm — không cần gõ lệnh")
+                                .size(11.5)
+                                .color(pal.text_secondary),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let close_btn = egui::Button::new(
+                            RichText::new(lucide::X)
+                                .size(14.0)
+                                .color(pal.text_secondary),
+                        )
+                        .fill(Color32::TRANSPARENT)
+                        .rounding(Rounding::same(8.0))
+                        .min_size(Vec2::splat(28.0));
+                        if ui
+                            .add(close_btn)
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            close_now = true;
+                        }
+                    });
+                });
+
+                ui.add_space(14.0);
+                ui.label(
+                    RichText::new(
+                        "Máy tính hiện chưa có FFmpeg để ZGlass mở và truyền hình ảnh từ Camera khi gọi video. Bấm nút bên dưới để ZGlass tự tải và cài đặt giúp bạn.",
+                    )
+                    .size(13.0)
+                    .color(pal.text_primary),
+                );
+
+                ui.add_space(12.0);
+                egui::Frame::none()
+                    .fill(pal.bg_input)
+                    .rounding(Rounding::same(12.0))
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .inner_margin(Margin::symmetric(12.0, 10.0))
+                    .show(ui, |ui| {
+                        ui.set_width((inner_w - 26.0).max(200.0));
+                        ui.spacing_mut().item_spacing.y = 5.0;
+                        for line in [
+                            "• Tải bản chuẩn gọn (~95 MB) từ nguồn chính thức",
+                            "• Lưu riêng trong thư mục ZGlass, không cần quyền Admin",
+                            "• Dùng được Camera ngay lập tức sau khi tải xong",
+                        ] {
+                            ui.label(
+                                RichText::new(line)
+                                    .size(12.0)
+                                    .color(pal.text_secondary),
+                            );
+                        }
+                    });
+
+                if installing {
+                    ui.add_space(12.0);
+                    egui::Frame::none()
+                        .fill(pal.soft_tint(pal.primary))
+                        .rounding(Rounding::same(10.0))
+                        .stroke(Stroke::new(1.0_f32, pal.soft_stroke(pal.primary)))
+                        .inner_margin(Margin::symmetric(12.0, 10.0))
+                        .show(ui, |ui| {
+                            ui.set_width((inner_w - 26.0).max(200.0));
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Đang tải và giải nén FFmpeg… (khoảng 15–45 giây). Bạn có thể ẩn hộp thoại và tiếp tục nhắn tin bình thường.",
+                                    )
+                                    .size(12.0)
+                                    .color(pal.text_primary),
+                                );
+                            });
+                        });
+                    ctx.request_repaint_after(Duration::from_millis(120));
+                }
+
+                if let Some(err) = self.ffmpeg_install_error.as_deref() {
+                    ui.add_space(10.0);
+                    egui::Frame::none()
+                        .fill(pal.soft_tint(pal.danger))
+                        .rounding(Rounding::same(10.0))
+                        .stroke(Stroke::new(1.0_f32, pal.soft_stroke(pal.danger)))
+                        .inner_margin(Margin::symmetric(12.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.set_width((inner_w - 26.0).max(200.0));
+                            ui.label(
+                                RichText::new(err)
+                                    .size(11.5)
+                                    .color(pal.danger_text),
+                            );
+                        });
+                }
+
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    let cancel_label = if installing {
+                        "Ẩn (chạy nền)"
+                    } else {
+                        "Để sau"
+                    };
+                    if settings_btn_secondary(ui, cancel_label, pal).clicked() {
+                        close_now = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let primary_label = if installing {
+                            "Đang cài đặt…".to_string()
+                        } else if self.ffmpeg_install_error.is_some() {
+                            format!("{} Thử cài lại", lucide::DOWNLOAD)
+                        } else {
+                            format!("{} Tự động cài FFmpeg ngay", lucide::DOWNLOAD)
+                        };
+                        let primary_btn = egui::Button::new(
+                            RichText::new(primary_label)
+                                .size(13.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(if installing {
+                            pal.bg_input
+                        } else {
+                            pal.primary
+                        })
+                        .rounding(Rounding::same(10.0))
+                        .min_size(Vec2::new(0.0, 34.0));
+                        if ui
+                            .add_enabled(!installing, primary_btn)
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            start_install = true;
+                        }
+                    });
+                });
+            });
+
+        if close_now {
+            self.ffmpeg_install_modal_open = false;
+        }
+        if start_install {
+            self.trigger_ffmpeg_auto_install(ctx);
+        }
+    }
 }
