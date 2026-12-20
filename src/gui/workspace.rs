@@ -12371,6 +12371,7 @@ impl ZaloGuiApp {
                                         ("Tóm tắt", crate::llm::AiAssistAction::Summarize),
                                         ("Việc cần làm", crate::llm::AiAssistAction::ExtractTasks),
                                         ("Gợi ý trả lời", crate::llm::AiAssistAction::SuggestReplies),
+                                        ("Dịch tin gần đây", crate::llm::AiAssistAction::TranslateRecent),
                                     ] {
                                         if ui
                                             .add_enabled(
@@ -12389,6 +12390,29 @@ impl ZaloGuiApp {
                                         {
                                             ai_run_action = Some(act);
                                         }
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(format!(
+                                                    "{} Mở trong AI Toàn Cục",
+                                                    lucide::SPARKLES
+                                                ))
+                                                .size(11.2)
+                                                .color(pal.primary_hover),
+                                            )
+                                            .fill(pal.soft_tint(pal.primary))
+                                            .stroke(Stroke::new(1.0_f32, pal.soft_stroke(pal.primary)))
+                                            .rounding(Rounding::same(12.0)),
+                                        )
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        self.ai_hub_focus_thread_id = Some(thread_id.clone());
+                                        self.ai_hub_scope = crate::llm::AiHubScope::SelectedThread;
+                                        self.ai_tab_open = true;
+                                        self.contacts_view_open = false;
+                                        self.feed_modal_open = false;
                                     }
                                 });
 
@@ -13229,6 +13253,19 @@ impl ZaloGuiApp {
                                         }
                                         if context_menu_item(
                                             ui,
+                                            Some(lucide::GLOBE),
+                                            "Dịch tin nhắn gần đây (Việt ↔ Anh)",
+                                            pal,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            composer_ai_action =
+                                                Some(crate::llm::AiAssistAction::TranslateRecent);
+                                            ui.close_menu();
+                                        }
+                                        if context_menu_item(
+                                            ui,
                                             Some(lucide::SEARCH),
                                             "Hỏi đáp AI về đoạn chat này",
                                             pal,
@@ -13243,6 +13280,7 @@ impl ZaloGuiApp {
                                             context_menu_divider(ui, pal);
                                             for mode in [
                                                 crate::llm::AiRewriteMode::Polite,
+                                                crate::llm::AiRewriteMode::Friendly,
                                                 crate::llm::AiRewriteMode::Concise,
                                                 crate::llm::AiRewriteMode::FixGrammar,
                                                 crate::llm::AiRewriteMode::TranslateEn,

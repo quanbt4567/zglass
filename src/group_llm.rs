@@ -54,12 +54,12 @@ impl LlmProvider for StubProvider {
     }
 }
 
-/// Dựng `GroupContext` từ DB mẫu + RAM: tên nhóm, ghi chú, tóm tắt thống kê,
-/// 30 tin mới nhất, và tin khớp từ khóa (tối đa 10 tin/keyword, gộp lại ≤ 30).
-pub fn build_group_context(
+/// Dựng `GroupContext` từ DB mẫu + RAM với giới hạn `max_recent` tin mới nhất.
+pub fn build_group_context_with_limit(
     store: &MessageStore,
     threads: &[Thread],
     thread_id: &str,
+    max_recent: usize,
 ) -> GroupContext {
     if thread_id.is_empty() {
         return GroupContext::default();
@@ -124,7 +124,7 @@ pub fn build_group_context(
     let mut tracked: Vec<TrackedHit> = Vec::new();
     {
         let n = with_ts.len();
-        let start = n.saturating_sub(30);
+        let start = n.saturating_sub(max_recent.max(1));
         for (_, _, sender, text, time) in &with_ts[start..] {
             recent.push(GroupRecentMessage {
                 sender: if sender.is_empty() {
@@ -181,4 +181,14 @@ pub fn build_group_context(
         recent_messages: recent,
         tracked_hits: tracked,
     }
+}
+
+/// Dựng `GroupContext` từ DB mẫu + RAM: tên nhóm, ghi chú, tóm tắt thống kê,
+/// 30 tin mới nhất, và tin khớp từ khóa (tối đa 10 tin/keyword, gộp lại ≤ 30).
+pub fn build_group_context(
+    store: &MessageStore,
+    threads: &[Thread],
+    thread_id: &str,
+) -> GroupContext {
+    build_group_context_with_limit(store, threads, thread_id, 30)
 }

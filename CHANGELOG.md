@@ -5,6 +5,21 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.3.14] - 2026-12-21
+
+### Nâng cấp toàn diện Trợ lý AI Toàn Cục & AI trong khung chat (Streaming, Tìm sâu SQLite, 13 tác vụ)
+
+- **Tìm kiếm sâu toàn bộ lịch sử SQLite & ngữ cảnh thông minh gấp đôi:**
+  - Tự động trích xuất từ khóa câu hỏi để quét trực tiếp toàn bộ lịch sử tin nhắn đã đồng bộ trong `zalo_history.db` (tối đa 25 kết quả khớp sâu nhất), đồng thời ưu tiên đẩy hội thoại được nhắc tên lên đầu với tối đa 40–45 tin nhắn, danh sách thành viên nhóm, tin ghim và link/file đính kèm.
+  - Nâng giới hạn ngữ cảnh AI Hub từ 15.000 lên **32.000 ký tự**, tăng `max_tokens` Anthropic lên **4096**, bổ sung **ngày giờ thực trên máy** để tính chính xác deadline/lịch hẹn, và tăng chiều sâu đọc AI trong khung chat từ 30 lên **60–80 tin nhắn**.
+- **Phát trực tiếp từng chữ theo thời gian thực (SSE Streaming):** Hỗ trợ streaming mượt mà cho cả OpenAI-compatible và Anthropic API (tự động ẩn thẻ lệnh kỹ thuật trong lúc phát chữ và tự dự phòng nếu proxy không bật SSE).
+- **Mở rộng lên 13 tác vụ thực thi trực tiếp & Thẻ lệnh cho phép chỉnh sửa trước khi gửi:**
+  - Bổ sung 5 tác vụ mới: **Tắt/bật thông báo** (`mute_thread`), **Đánh dấu chưa đọc** (`mark_unread`), **Tạo nhắc hẹn lịch** (`create_reminder`), **Mở Thống kê nhóm** (`open_group_stats`), **Mở & tìm từ khóa trong đoạn chat** (`search_in_thread`), kèm hỗ trợ hẹn giờ theo mốc giờ cụ thể `at_time` (`HH:MM` / `YYYY-MM-DD HH:MM`).
+  - Cho phép **chỉnh sửa trực tiếp nội dung tin nhắn/lời nhắc ngay trên thẻ Action**, bấm **⚡ Thực hiện tất cả** khi có nhiều lệnh, cùng nút **Sao chép / Lưu Cloud / Hỏi lại** dưới mỗi câu trả lời AI.
+- **Tùy biến Phong cách AI & Bộ chọn tập trung 1 hội thoại:**
+  - Chọn 5 phong cách trả lời ngay trên thanh bên AI Hub (*Cân bằng · Ngắn gọn · Chi tiết · Thân mật · Chuyên nghiệp*) và lọc chọn nhanh bất kỳ 1 hội thoại nào để AI tập trung phân tích sâu.
+  - Bổ sung **Dịch tin nhắn gần đây (Việt ↔ Anh)**, viết lại giọng **Thân mật / Gần gũi hơn** và nút **Mở trong AI Toàn Cục ✨** ngay trên bảng AI trong khung chat.
+
 ## [0.3.13] - 2026-12-21
 
 ### Sửa triệt để đồng bộ Đã xem / Chưa đọc 2 chiều & Gộp bản vá upstream `beta.3` + `beta.4`

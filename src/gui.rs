@@ -1377,6 +1377,8 @@ pub enum GuiEvent {
     AiAssistFinished(Result<crate::llm::AiAssistOutput, String>),
     /// Result of an off-UI-thread Full-Workspace AI Hub turn.
     AiHubFinished(Result<crate::llm::AiHubResponse, String>),
+    /// Incremental streamed text delta from an in-flight AI Hub turn.
+    AiHubStreamDelta(String),
     /// Result of an off-UI-thread live LLM connectivity test.
     LlmTestFinished(Result<(String, u64), String>),
     /// Result of an off-UI-thread live model discovery request.
@@ -2853,9 +2855,13 @@ pub struct ZaloGuiApp {
     ai_meta_label: String,
     ai_tab_open: bool,
     ai_hub_scope: crate::llm::AiHubScope,
+    ai_hub_persona: crate::llm::AiHubPersona,
+    ai_hub_focus_thread_id: Option<String>,
+    ai_hub_thread_filter: String,
     ai_hub_messages: Vec<ai_hub::AiHubChatEntry>,
     ai_hub_input: String,
     ai_hub_loading: bool,
+    ai_hub_streaming_text: String,
     ai_hub_error: Option<String>,
     group_board_drawer_open: bool,
     group_board_tab: u8,
@@ -3432,9 +3438,13 @@ impl ZaloGuiApp {
             ai_meta_label: String::new(),
             ai_tab_open: false,
             ai_hub_scope: crate::llm::AiHubScope::All,
+            ai_hub_persona: crate::llm::AiHubPersona::Balanced,
+            ai_hub_focus_thread_id: None,
+            ai_hub_thread_filter: String::new(),
             ai_hub_messages: Vec::new(),
             ai_hub_input: String::new(),
             ai_hub_loading: false,
+            ai_hub_streaming_text: String::new(),
             ai_hub_error: None,
             group_board_drawer_open: false,
             group_board_tab: 0,
@@ -5197,9 +5207,12 @@ impl ZaloGuiApp {
                 Ok(rt) => rt.block_on(async {
                     let db = crate::store::db_path_for_account(&uin);
                     let gctx = match crate::store::MessageStore::open(&db) {
-                        Ok(store) => {
-                            crate::group_llm::build_group_context(&store, &threads_snap, &thread_id)
-                        }
+                        Ok(store) => crate::group_llm::build_group_context_with_limit(
+                            &store,
+                            &threads_snap,
+                            &thread_id,
+                            80,
+                        ),
                         Err(_) => {
                             let name = threads_snap
                                 .iter()
@@ -5213,7 +5226,7 @@ impl ZaloGuiApp {
                                     t.messages
                                         .iter()
                                         .rev()
-                                        .take(30)
+                                        .take(60)
                                         .rev()
                                         .map(|m| crate::group_llm::GroupRecentMessage {
                                             sender: m.sender.clone(),
@@ -9772,8 +9785,14 @@ impl ZaloGuiApp {
                         }
                     }
                 }
+                GuiEvent::AiHubStreamDelta(piece) => {
+                    if self.ai_hub_loading {
+                        self.ai_hub_streaming_text.push_str(&piece);
+                    }
+                }
                 GuiEvent::AiHubFinished(res) => {
                     self.ai_hub_loading = false;
+                    self.ai_hub_streaming_text.clear();
                     match res {
                         Ok(resp) => {
                             self.ai_hub_error = None;
