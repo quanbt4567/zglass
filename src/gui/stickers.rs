@@ -2140,6 +2140,15 @@ impl ZaloGuiApp {
         }
     }
 
+    /// Record composer text edits for link-preview and sticker debounce even when emoji suggest is active.
+    pub(super) fn note_composer_text_edit(&mut self) {
+        if self.input_message != self.last_composer_text {
+            self.last_composer_text = self.input_message.clone();
+            self.last_composer_edit_at = std::time::Instant::now();
+            self.composer_sticker_selected = None;
+        }
+    }
+
     /// Resolve contextual sticker suggestions for the current `self.input_message` (matching Zalo Web App's
     /// live auto-call sticker suggestion bar above the composer when typing keywords, phrases, or emoticons).
     pub(super) fn resolve_contextual_sticker_suggestions(
@@ -2152,11 +2161,7 @@ impl ZaloGuiApp {
             self.composer_sticker_selected = None;
             return Vec::new();
         }
-        if self.input_message != self.last_composer_text {
-            self.last_composer_text = self.input_message.clone();
-            self.last_composer_edit_at = std::time::Instant::now();
-            self.composer_sticker_selected = None;
-        }
+        self.note_composer_text_edit();
 
         let trimmed = self.input_message.trim();
         if trimmed.is_empty() {
@@ -2412,7 +2417,7 @@ impl ZaloGuiApp {
                                             if cell_resp
                                                 .on_hover_cursor(CursorIcon::PointingHand)
                                                 .on_hover_text(
-                                                    "Bấm để gửi nhãn dán (hoặc dùng phím ↑ ← → Enter)",
+                                                    "Bấm để gửi nhãn dán (hoặc dùng phím lên, trái, phải, Enter)",
                                                 )
                                                 .clicked()
                                             {

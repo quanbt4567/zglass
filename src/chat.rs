@@ -1019,20 +1019,32 @@ impl Thread {
                         .then(|| self.presentation.last_sender_id.clone())
                     })
                     .unwrap_or_default();
-                let keep_resolved = message.id == self.presentation.last_message_id
-                    && ts == crate::clock::normalize_ts_ms(self.presentation.last_message_ts)
-                    && sender_id == self.presentation.last_sender_id
-                    && !self.presentation.last_sender.is_empty()
+                let is_placeholder_msg_sender = message.sender.trim().is_empty()
+                    || message.sender.trim() == "0"
+                    || message.sender.bytes().all(|b| b.is_ascii_digit())
+                    || crate::sync_proto::is_opaque_global_sender_id(&message.sender);
+                let prev_is_real = !self.presentation.last_sender.trim().is_empty()
+                    && self.presentation.last_sender.trim() != "0"
                     && !self
                         .presentation
                         .last_sender
                         .bytes()
                         .all(|b| b.is_ascii_digit())
-                    && message.sender.bytes().all(|b| b.is_ascii_digit());
+                    && !crate::sync_proto::is_opaque_global_sender_id(&self.presentation.last_sender);
+                let keep_resolved = message.id == self.presentation.last_message_id
+                    && ts == crate::clock::normalize_ts_ms(self.presentation.last_message_ts)
+                    && sender_id == self.presentation.last_sender_id
+                    && prev_is_real
+                    && is_placeholder_msg_sender;
                 self.presentation.last_message_ts = message.ts;
                 self.presentation.last_message_id = message.id.clone();
-                if !keep_resolved {
-                    self.presentation.last_sender = message.sender.clone();
+                if !keep_resolved && (!is_placeholder_msg_sender || !prev_is_real) {
+                    self.presentation.last_sender =
+                        if is_placeholder_msg_sender && !sender_id.is_empty() {
+                            sender_id.clone()
+                        } else {
+                            message.sender.clone()
+                        };
                 }
                 self.presentation.last_sender_id = sender_id;
                 self.presentation.last_outgoing = message.is_outgoing;
@@ -1075,7 +1087,9 @@ impl Thread {
             }
         } else if self.is_group
             && !sender.trim().is_empty()
+            && sender.trim() != "0"
             && !sender.trim().chars().all(|c| c.is_ascii_digit())
+            && !crate::sync_proto::is_opaque_global_sender_id(sender.trim())
         {
             let prefix = format!("{}: ", sender.trim());
             if text.starts_with(&prefix) {
@@ -13020,10 +13034,16 @@ pub struct SeenEvent {
     pub seen_msg_id: Option<String>,
 }
 
-/// Parse `act_type: "typing"` and `act_type: "seen"` controls from WebSocket `ev.payload` or `lp_control`.
-pub fn extract_typing_and_seen_controls(data_node: &Value) -> (Vec<TypingEvent>, Vec<SeenEvent>) {
+/// Parse `act_type: "typing"` and `act_type: "seen"` controls from WebSocket `ev.payload` or `lp_control`,
+/// routing self-device read events (`fromUid == "0"` or `fromUid == self_uin`) to `ClearUnreadEvent`.
+pub fn extract_typing_seen_and_self_clear_controls(
+    data_node: &Value,
+    self_uin: Option<&str>,
+) -> (Vec<TypingEvent>, Vec<SeenEvent>, Vec<crate::unread::ClearUnreadEvent>) {
     let mut typing_events = Vec::new();
     let mut seen_events = Vec::new();
+    let mut self_clears = Vec::new();
+    let self_uid_clean = self_uin.map(str::trim).filter(|s| !s.is_empty() && *s != "0");
     let mut candidates: Vec<&Value> = Vec::new();
 
     if let Some(arr) = data_node.get("controls").and_then(Value::as_array) {
@@ -13121,28 +13141,60 @@ pub fn extract_typing_and_seen_controls(data_node: &Value) -> (Vec<TypingEvent>,
                 })
                 .unwrap_or_default();
 
-            let grid = d.get("grid").and_then(|v| {
-                v.as_str()
-                    .map(str::to_owned)
-                    .or_else(|| v.as_i64().map(|n| n.to_string()))
-            });
+            let grid = d
+                .get("grid")
+                .or_else(|| d.get("groupId"))
+                .and_then(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                });
 
-            let to_id = d.get("toid").or_else(|| d.get("toId")).and_then(|v| {
-                v.as_str()
-                    .map(str::to_owned)
-                    .or_else(|| v.as_i64().map(|n| n.to_string()))
-            });
+            let to_id = d
+                .get("toid")
+                .or_else(|| d.get("toId"))
+                .or_else(|| d.get("idTo"))
+                .and_then(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                });
+
+            let is_group = grid.as_deref().is_some_and(|g| !g.trim().is_empty());
+            let is_self_sender = from_uid == "0"
+                || self_uid_clean.is_some_and(|me| !from_uid.is_empty() && from_uid == me);
+
+            let seen_msg_id = value_as_id_string(
+                d.get("realMsgId")
+                    .or_else(|| d.get("msgId"))
+                    .or_else(|| d.get("lastMsgId"))
+                    .or_else(|| d.get("lastSeenMsgId")),
+            );
+            let seen_msg_id = (!seen_msg_id.is_empty() && seen_msg_id != "0").then_some(seen_msg_id);
 
             let thread_id = if let Some(g) = grid {
                 canonical_group_id(&g)
-            } else if !from_uid.is_empty() {
+            } else if is_self_sender {
+                to_id.unwrap_or_default()
+            } else if !from_uid.is_empty() && from_uid != "0" {
                 from_uid.clone()
             } else if let Some(t) = to_id {
                 t
             } else {
                 continue;
             };
-            if thread_id.is_empty() {
+            if thread_id.is_empty() || thread_id == "0" {
+                continue;
+            }
+
+            if is_self_sender && self_uid_clean.is_none_or(|me| thread_id != me) {
+                if let Some(last_msg_id) = seen_msg_id {
+                    self_clears.push(crate::unread::ClearUnreadEvent {
+                        thread_id,
+                        is_group,
+                        last_msg_id,
+                    });
+                }
                 continue;
             }
 
@@ -13152,12 +13204,6 @@ pub fn extract_typing_and_seen_controls(data_node: &Value) -> (Vec<TypingEvent>,
                 .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
                 .unwrap_or(0);
 
-            let seen_msg_id = value_as_id_string(
-                d.get("realMsgId")
-                    .or_else(|| d.get("msgId"))
-                    .or_else(|| d.get("lastMsgId")),
-            );
-            let seen_msg_id = (!seen_msg_id.is_empty() && seen_msg_id != "0").then_some(seen_msg_id);
             seen_events.push(SeenEvent {
                 thread_id,
                 uid: from_uid,
@@ -13167,7 +13213,13 @@ pub fn extract_typing_and_seen_controls(data_node: &Value) -> (Vec<TypingEvent>,
         }
     }
 
-    (typing_events, seen_events)
+    (typing_events, seen_events, self_clears)
+}
+
+/// Parse `act_type: "typing"` and `act_type: "seen"` controls from WebSocket `ev.payload` or `lp_control`.
+pub fn extract_typing_and_seen_controls(data_node: &Value) -> (Vec<TypingEvent>, Vec<SeenEvent>) {
+    let (typing, seen, _) = extract_typing_seen_and_self_clear_controls(data_node, None);
+    (typing, seen)
 }
 
 fn value_as_id_string(v: Option<&Value>) -> String {
@@ -13222,11 +13274,20 @@ pub fn extract_status_seen_and_self_clear_unreads(
                 || item.get("isGroup").map_or(default_is_group, |v| {
                     v.as_bool() == Some(true) || v.as_i64() == Some(1)
                 });
+            let is_self_from = from_uid == "0"
+                || self_uid_clean.is_some_and(|me| !from_uid.is_empty() && from_uid == me);
+            let id_to_is_self_or_zero = id_to.is_empty()
+                || id_to == "0"
+                || self_uid_clean.is_some_and(|me| id_to == me);
             let thread_id = if !group_id.is_empty() {
                 canonical_group_id(&group_id)
             } else if is_group && !id_to.is_empty() {
                 canonical_group_id(&id_to)
-            } else if !id_to.is_empty() {
+            } else if is_self_from && !id_to_is_self_or_zero {
+                id_to.clone()
+            } else if !is_self_from && !from_uid.is_empty() && id_to_is_self_or_zero {
+                from_uid.clone()
+            } else if !id_to.is_empty() && id_to != "0" {
                 id_to.clone()
             } else {
                 from_uid.clone()
@@ -13237,13 +13298,12 @@ pub fn extract_status_seen_and_self_clear_unreads(
             let seen_msg_id = value_as_id_string(
                 item.get("realMsgId")
                     .or_else(|| item.get("msgId"))
-                    .or_else(|| item.get("lastMsgId")),
+                    .or_else(|| item.get("lastMsgId"))
+                    .or_else(|| item.get("lastSeenMsgId")),
             );
             let seen_msg_opt =
                 (!seen_msg_id.is_empty() && seen_msg_id != "0").then_some(seen_msg_id);
-            let is_self_read = self_uid_clean.is_some_and(|me| {
-                !from_uid.is_empty() && from_uid == me && thread_id != me
-            });
+            let is_self_read = is_self_from && self_uid_clean.is_none_or(|me| thread_id != me);
             if is_self_read {
                 if let Some(last_msg_id) = seen_msg_opt {
                     self_clears.push(crate::unread::ClearUnreadEvent {
@@ -13291,11 +13351,13 @@ pub fn extract_status_seen_and_self_clear_unreads(
             .map(|arr| {
                 arr.iter()
                     .map(|v| value_as_id_string(Some(v)))
-                    .filter(|s| !s.is_empty() && s != "0")
+                    .filter(|s| !s.is_empty())
                     .collect()
             })
             .unwrap_or_default();
-        let self_in_uids = self_uid_clean.is_some_and(|me| seen_uids.iter().any(|u| u == me));
+        let self_in_uids = seen_uids.iter().any(|u| {
+            u == "0" || self_uid_clean.is_some_and(|me| u.as_str() == me)
+        });
         if self_in_uids {
             if let Some(last_msg_id) = seen_msg_opt.clone() {
                 self_clears.push(crate::unread::ClearUnreadEvent {
@@ -13307,7 +13369,7 @@ pub fn extract_status_seen_and_self_clear_unreads(
         }
         let peer_uid = seen_uids
             .iter()
-            .find(|u| self_uid_clean.is_none_or(|me| u.as_str() != me))
+            .find(|u| u.as_str() != "0" && self_uid_clean.is_none_or(|me| u.as_str() != me))
             .cloned();
         if !seen_uids.is_empty() && peer_uid.is_none() {
             continue;
@@ -13467,7 +13529,7 @@ pub fn seen_receipt_target_for_thread(
     if clean_tid.is_empty() || clean_tid == "0" {
         return None;
     }
-    let msg = thread
+    let Some(msg) = thread
         .messages
         .iter()
         .filter(|m| {
@@ -13480,7 +13542,48 @@ pub fn seen_receipt_target_for_thread(
             let a_num = a.id.parse::<u128>().unwrap_or(0);
             let b_num = b.id.parse::<u128>().unwrap_or(0);
             a.ts.cmp(&b.ts).then_with(|| a_num.cmp(&b_num))
-        })?;
+        })
+    else {
+        let last_id = thread.presentation.last_message_id.trim();
+        if !thread.presentation.last_outgoing
+            && !last_id.is_empty()
+            && last_id.bytes().all(|b| b.is_ascii_digit())
+        {
+            let si = if thread.is_group {
+                let sid = thread.presentation.last_sender_id.trim();
+                if !sid.is_empty() && sid != "0" {
+                    sid.to_string()
+                } else {
+                    String::new()
+                }
+            } else {
+                clean_tid.to_string()
+            };
+            let di = if thread.is_group {
+                clean_tid.to_string()
+            } else {
+                "0".to_string()
+            };
+            return Some(SeenReceiptTarget {
+                thread_id: thread.id.clone(),
+                is_group: thread.is_group,
+                gmi: last_id.to_string(),
+                cmi: last_id.to_string(),
+                si,
+                di,
+                mt: "webchat".to_string(),
+                st: -1,
+                at: -1,
+                cmd: -1,
+                ts: if thread.presentation.last_message_ts > 0 {
+                    thread.presentation.last_message_ts
+                } else {
+                    -1
+                },
+            });
+        }
+        return None;
+    };
     let gmi = value_as_id_string(msg.wire_ref.server_id.as_ref());
     let gmi = if gmi.is_empty() {
         msg.id.clone()
@@ -13488,10 +13591,12 @@ pub fn seen_receipt_target_for_thread(
         gmi
     };
     let cmi_wire = value_as_id_string(msg.wire_ref.client_id.as_ref());
-    let cmi = if cmi_wire.is_empty() {
-        gmi.clone()
-    } else {
+    let cmi = if !cmi_wire.is_empty() {
         cmi_wire
+    } else if !msg.client_message_id.trim().is_empty() {
+        msg.client_message_id.trim().to_string()
+    } else {
+        gmi.clone()
     };
     let si_wire = value_as_id_string(
         msg.wire_ref
@@ -13501,12 +13606,26 @@ pub fn seen_receipt_target_for_thread(
             .or_else(|| msg.wire_ref.fields.get("fromUid"))
             .or_else(|| msg.wire_ref.fields.get("senderId")),
     );
-    let si = if si_wire.is_empty() && !thread.is_group {
-        clean_tid.to_string()
+    let si = if si_wire.is_empty() || si_wire == "0" {
+        if !thread.is_group {
+            clean_tid.to_string()
+        } else {
+            let sid = thread.presentation.last_sender_id.trim();
+            if thread.presentation.last_message_id == msg.id && !sid.is_empty() && sid != "0" {
+                sid.to_string()
+            } else {
+                si_wire
+            }
+        }
     } else {
         si_wire
     };
-    let raw_di = value_as_id_string(msg.wire_ref.destination.as_ref());
+    let raw_di = value_as_id_string(
+        msg.wire_ref
+            .destination
+            .as_ref()
+            .or_else(|| msg.wire_ref.fields.get("idTo")),
+    );
     let di_norm = if thread.is_group {
         canonical_group_id(&raw_di)
     } else {

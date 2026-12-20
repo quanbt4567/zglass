@@ -25,6 +25,7 @@ mod ai_hub;
 mod app_lock_ui;
 pub(crate) mod attachments;
 mod color_emoji;
+pub mod emoji_suggest;
 mod glass_shader;
 pub(crate) mod messages;
 mod modals;
@@ -2934,6 +2935,10 @@ pub struct ZaloGuiApp {
     composer_sticker_selected: Option<usize>,
     composer_mention_selected: usize,
     dismissed_mention_suggest_for: String,
+    composer_emoji_selected: usize,
+    composer_emoji_follow_selection: bool,
+    composer_emoji_last_query: String,
+    dismissed_emoji_suggest_for: String,
     composer_mentions: Vec<(String, String)>,
     composer_focus_pending: bool,
     /// Composer attachment queue (paste, drop, pickers, screenshots), capped at
@@ -3507,6 +3512,10 @@ impl ZaloGuiApp {
             composer_sticker_selected: None,
             composer_mention_selected: 0,
             dismissed_mention_suggest_for: String::new(),
+            composer_emoji_selected: 0,
+            composer_emoji_follow_selection: false,
+            composer_emoji_last_query: String::new(),
+            dismissed_emoji_suggest_for: String::new(),
             composer_mentions: Vec::new(),
             composer_focus_pending: false,
             pending_attachments: Vec::new(),
@@ -4897,6 +4906,10 @@ impl ZaloGuiApp {
         }
         self.dismissed_sticker_suggest_for.clear();
         self.composer_sticker_selected = None;
+        self.dismissed_emoji_suggest_for.clear();
+        self.composer_emoji_selected = 0;
+        self.composer_emoji_follow_selection = false;
+        self.composer_emoji_last_query.clear();
         self.composer_focus_pending = false;
     }
 
@@ -5934,7 +5947,11 @@ impl ZaloGuiApp {
 
     /// Clear active thread's unread badge and advance its read-point when focused (#146).
     fn mark_active_thread_read_if_focused(&mut self, ctx: &egui::Context) {
-        if !self.effective_window_focused(ctx) {
+        if !self.effective_window_focused(ctx)
+            || self.contacts_view_open
+            || self.feed_modal_open
+            || self.ai_tab_open
+        {
             return;
         }
         let Some((tid, is_group, hidden)) = self
@@ -6629,8 +6646,43 @@ impl ZaloGuiApp {
                                 {
                                     nt.vanish = None;
                                 }
+                                let has_live_outgoing = !is_history_delivery
+                                    && nt.messages.iter().any(|m| {
+                                        m.is_outgoing
+                                            && !m.id.is_empty()
+                                            && !existing.messages.iter().any(|e| e.id == m.id)
+                                    });
                                 let prev_last_seen_id = existing.unread.last_seen_id.clone();
                                 crate::chat::merge_thread_into(existing, nt, true);
+                                if has_live_outgoing {
+                                    if let Some(mid) = advance_thread_read_point(existing) {
+                                        let tid_c = existing.id.clone();
+                                        let is_grp_c = existing.is_group;
+                                        let uin_c = self.user_uin.clone();
+                                        std::thread::spawn(move || {
+                                            let db = crate::store::db_path_for_account(&uin_c);
+                                            if let Ok(mut store) =
+                                                crate::store::MessageStore::open(&db)
+                                            {
+                                                let _ = store.set_thread_read_canonical(
+                                                    &tid_c, is_grp_c, &mid,
+                                                );
+                                            }
+                                        });
+                                    }
+                                    existing.unread.marked_unread = false;
+                                    if self.unread_counts.remove(&existing.id).is_some() {
+                                        unread_changed = true;
+                                    }
+                                    self.reaction_unread_counts.remove(&existing.id);
+                                    if self
+                                        .incoming_popup
+                                        .as_ref()
+                                        .is_some_and(|p| p.thread_id == existing.id)
+                                    {
+                                        self.incoming_popup = None;
+                                    }
+                                }
                                 if existing.unread.last_seen_id != prev_last_seen_id {
                                     if let Some(ref synced_seen) = existing.unread.last_seen_id {
                                         let remaining = existing
@@ -6869,8 +6921,43 @@ impl ZaloGuiApp {
                                 {
                                     nt.vanish = None;
                                 }
+                                let has_live_outgoing = !is_history_delivery
+                                    && nt.messages.iter().any(|m| {
+                                        m.is_outgoing
+                                            && !m.id.is_empty()
+                                            && !existing.messages.iter().any(|e| e.id == m.id)
+                                    });
                                 let prev_last_seen_id = existing.unread.last_seen_id.clone();
                                 crate::chat::merge_thread_into(existing, nt, true);
+                                if has_live_outgoing {
+                                    if let Some(mid) = advance_thread_read_point(existing) {
+                                        let tid_c = existing.id.clone();
+                                        let is_grp_c = existing.is_group;
+                                        let uin_c = self.user_uin.clone();
+                                        std::thread::spawn(move || {
+                                            let db = crate::store::db_path_for_account(&uin_c);
+                                            if let Ok(mut store) =
+                                                crate::store::MessageStore::open(&db)
+                                            {
+                                                let _ = store.set_thread_read_canonical(
+                                                    &tid_c, is_grp_c, &mid,
+                                                );
+                                            }
+                                        });
+                                    }
+                                    existing.unread.marked_unread = false;
+                                    if self.unread_counts.remove(&existing.id).is_some() {
+                                        unread_changed = true;
+                                    }
+                                    self.reaction_unread_counts.remove(&existing.id);
+                                    if self
+                                        .incoming_popup
+                                        .as_ref()
+                                        .is_some_and(|p| p.thread_id == existing.id)
+                                    {
+                                        self.incoming_popup = None;
+                                    }
+                                }
                                 if existing.unread.last_seen_id != prev_last_seen_id {
                                     if let Some(ref synced_seen) = existing.unread.last_seen_id {
                                         let remaining = existing
@@ -8101,14 +8188,14 @@ impl ZaloGuiApp {
                         continue;
                     }
                     for pt in points {
+                        let pt_canon = crate::chat::canonical_group_id(&pt.thread_id);
                         let matched_tid = self
                             .threads
                             .iter_mut()
                             .find(|t| {
                                 t.id == pt.thread_id
-                                    || (pt.is_group
-                                        && t.is_group
-                                        && crate::chat::canonical_group_id(&t.id) == pt.thread_id)
+                                    || (t.is_group
+                                        && crate::chat::canonical_group_id(&t.id) == pt_canon)
                             })
                             .map(|t| {
                                 t.unread.advance_seen(&pt.last_msg_id);
@@ -8134,6 +8221,7 @@ impl ZaloGuiApp {
                                     })
                                     .count();
                                 self.unread_counts.remove(&pt.thread_id);
+                                self.reaction_unread_counts.remove(&t.id);
                                 if remaining == 0 {
                                     self.unread_counts.remove(&t.id);
                                     if self

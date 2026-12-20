@@ -5,6 +5,22 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.3.13] - 2026-12-21
+
+### Sửa triệt để đồng bộ Đã xem / Chưa đọc 2 chiều & Gộp bản vá upstream `beta.3` + `beta.4`
+
+- **Sửa đồng bộ "Đã xem" & huy hiệu chưa đọc 2 chiều (Điện thoại ↔ ZGlass):**
+  - Nhận diện chính xác `fromUid == "0"` và `self_uin` trong frame WebSocket `502`/`522` (`seens` / `groupSeens`) và control `act_type: "seen"` (cả WS lẫn `lp_control`) để lập tức xóa chấm chưa đọc trên ZGlass khi bạn đọc tin trên điện thoại, đồng thời định tuyến đúng `thread_id` của đối phương khi đối phương xem tin nhắn của bạn.
+  - Mở rộng bộ phân tích `504`/`524` (`clearUnreads` / `groupClearUnreads` / `realMsgId` / `msgId`), khớp chuẩn ID nhóm có/không tiền tố `g`, và dùng `set_thread_read_canonical` để cập nhật đơn điệu đúng dòng SQLite mà không sinh dòng trùng.
+  - Khi bạn **trả lời tin nhắn từ Zalo điện thoại**, ZGlass tự động xóa huy hiệu chưa đọc và cập nhật điểm đã đọc cho hội thoại đó.
+  - Cải thiện `seenv2` gửi từ ZGlass lên Zalo (tự bổ sung `cmi` từ `client_message_id`, `si` từ SQLite `wire_ref.sender` và fallback preview để gửi "Đã xem" ngay khi bấm mở hội thoại; không tự đánh dấu đã đọc nhầm khi đang mở tab Danh bạ / Nhật ký / AI).
+- **Gộp bản vá Sync v2 & sửa lỗi hiển thị từ upstream `ctdozlite v0.1.9-beta.3`:**
+  - Tự giải mã `globalNoisedId` người gửi/trích dẫn khi đồng bộ từ điện thoại và tự sửa các bản ghi SQLite cũ hiển thị chuỗi ID thô thay vì tên thành viên nhóm (`repair_unresolved_global_senders_in_store`).
+  - Tăng kích thước stack worker Windows lên `8 MB` và `Box::pin` khi xử lý đồng bộ nhiều batch.
+  - Sửa thẻ OA & banner căn giữa bị lệch/cắt mép trái trên khung chat hẹp (`render_clamped_centered_banner`, `#309`).
+- **Gộp gợi ý `:emoji` shortcode trong khung soạn tin từ upstream `ctdozlite v0.1.9-beta.4` (`#318`):**
+  - Gõ `:smile`, `:fire`, `:heart`… ngay trong khung chat để mở popover gợi ý Twemoji (phím mũi tên lên/xuống duyệt, `Enter`/`Tab` chèn, `Esc` đóng mà không mất nháp).
+
 ## [0.3.12] - 2026-12-18
 
 ### Tự động cài FFmpeg 1 chạm cho Camera

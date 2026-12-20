@@ -492,7 +492,7 @@ pub(super) async fn handle_mobile_sync_controls(
                     let gui_tx_batch = gui_tx.clone();
                     let ctx_batch = ctx.clone();
                     tokio::spawn(async move {
-                        process_sync_v2_msg_batch(
+                        Box::pin(process_sync_v2_msg_batch(
                             &s_batch,
                             &uin_batch,
                             &sync_id,
@@ -501,7 +501,7 @@ pub(super) async fn handle_mobile_sync_controls(
                             &gui_tx_batch,
                             &ctx_batch,
                             Some(inflight),
-                        )
+                        ))
                         .await;
                     });
                 } else {
@@ -2142,9 +2142,11 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
     let gui_tx_spawn_err = gui_tx.clone();
     if let Err(err) = std::thread::Builder::new()
         .name("zalo-worker".into())
+        .stack_size(8 * 1024 * 1024)
         .spawn(move || {
             let rt = match tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
+                .thread_stack_size(8 * 1024 * 1024)
                 .enable_all()
                 .build()
             {
@@ -2474,6 +2476,79 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                         }
                     }
                     let _ = crate::login::get_server_info(&s).await;
+                    if let Some(li) = s.login.as_ref() {
+                        if crate::account_manager::is_safe_uin(&li.uin) {
+                            let s_repair = s.clone();
+                            let uin_repair = li.uin.clone();
+                            let epoch_repair = crate::account_manager::account_epoch();
+                            let gui_tx_repair = gui_tx.clone();
+                            let ctx_repair = egui_ctx.clone();
+                            tokio::spawn(async move {
+                                let Ok(affected_tids) =
+                                    crate::history_sync::repair_unresolved_global_senders_in_store(
+                                        &s_repair,
+                                        &uin_repair,
+                                    )
+                                    .await
+                                else {
+                                    return;
+                                };
+                                if affected_tids.is_empty()
+                                    || uin_repair != crate::account_manager::active_uin()
+                                    || epoch_repair != crate::account_manager::account_epoch()
+                                {
+                                    return;
+                                }
+                                let uin_load = uin_repair.clone();
+                                if let Ok(Ok(updated)) = tokio::task::spawn_blocking(move || {
+                                    crate::chat::with_account_storage_lock(|| {
+                                        let db_path = crate::store::db_path_for_account(&uin_load);
+                                        let store = crate::store::MessageStore::open(&db_path)?;
+                                        let mut out = Vec::new();
+                                        let cached = crate::chat::load_threads_cache_for(&uin_load);
+                                        for tid in affected_tids {
+                                            let mut th = cached
+                                                .iter()
+                                                .find(|t| t.id == tid)
+                                                .cloned()
+                                                .unwrap_or_else(|| crate::chat::Thread {
+                                                    id: tid.clone(),
+                                                    ..Default::default()
+                                                });
+                                            if store
+                                                .hydrate_single_thread(
+                                                    &mut th,
+                                                    crate::store::MessageStore::PRELOAD_MSGS,
+                                                )
+                                                .is_ok()
+                                            {
+                                                out.push(th);
+                                            }
+                                        }
+                                        Ok::<Vec<crate::chat::Thread>, anyhow::Error>(out)
+                                    })
+                                })
+                                .await
+                                {
+                                    if !updated.is_empty()
+                                        && uin_repair == crate::account_manager::active_uin()
+                                        && epoch_repair == crate::account_manager::account_epoch()
+                                    {
+                                        let _ = gui_tx_repair.send(
+                                            GuiEvent::HistoryThreadsLoaded {
+                                                threads: updated,
+                                                account_uin: uin_repair,
+                                                epoch: epoch_repair,
+                                                user_initiated: false,
+                                                window_edge_ts: None,
+                                            },
+                                        );
+                                        ctx_repair.request_repaint();
+                                    }
+                                }
+                            });
+                        }
+                    }
                 }
                 // Message poll timer (HTTP `lp_chat` fallback). Match Zalo PC native behavior:
                 // when the real-time `zpw_ws` WebSocket is connected & authenticated, let WS
@@ -2993,8 +3068,11 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                 );
                                                 ctx_ws.request_repaint();
                                             }
-                                            let (typing_evs, mut seen_evs) =
-                                                crate::chat::extract_typing_and_seen_controls(data_node);
+                                            let (typing_evs, mut seen_evs, ctrl_self_clears) =
+                                                crate::chat::extract_typing_seen_and_self_clear_controls(
+                                                    data_node,
+                                                    Some(ws_uin.as_str()),
+                                                );
                                             let (status_seen_evs, self_status_clears) =
                                                 crate::chat::extract_status_seen_and_self_clear_unreads(
                                                     data_node,
@@ -3016,6 +3094,9 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                 data_node,
                                                 ev.cmd == crate::socket::CMD_CLEAR_UNREADS_GROUP,
                                             );
+                                            if !ctrl_self_clears.is_empty() {
+                                                clear_unreads.extend(ctrl_self_clears);
+                                            }
                                             if !self_status_clears.is_empty() {
                                                 clear_unreads.extend(self_status_clears);
                                             }
@@ -3028,8 +3109,9 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                     let db = crate::store::db_path_for_account(&db_uin);
                                                     if let Ok(mut store) = crate::store::MessageStore::open(&db) {
                                                         for pt in &db_points {
-                                                            let _ = store.set_thread_read(
+                                                            let _ = store.set_thread_read_canonical(
                                                                 &pt.thread_id,
+                                                                pt.is_group,
                                                                 &pt.last_msg_id,
                                                             );
                                                         }
@@ -3284,8 +3366,9 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                 crate::store::MessageStore::open(&db)
                                             {
                                                 for pt in &db_points {
-                                                    let _ = store.set_thread_read(
+                                                    let _ = store.set_thread_read_canonical(
                                                         &pt.thread_id,
+                                                        pt.is_group,
                                                         &pt.last_msg_id,
                                                     );
                                                 }

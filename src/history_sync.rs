@@ -7,6 +7,7 @@
 //!   drains `lp_chat` multi-batch queues (`getChatFromPolling`), batch-queries `/api/preloadconvers/get-last-msgs`
 //!   across all 1-1 and group threads in 25-thread chunks, and syncs recent cloud/group history into `zalo_history.db`.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -24,9 +25,11 @@ pub use crate::sync_proto::{
     MAX_SYNC_PAYLOAD_DECOMPRESSED_BYTES,
 };
 use crate::sync_proto::{
-    backfill_sync2_partition_quotes, decode_sync2_conversation_chunk, decode_sync2_message_chunk,
-    is_global_noised_id, normalize_sync2_conversation, parse_partition_conv_id,
-    sync2_message_to_stored_message, Sync2ConversationRecord, ZNoiseIdMap,
+    backfill_sync2_partition_quotes, collect_unresolved_sync2_message_global_ids,
+    decode_sync2_conversation_chunk, decode_sync2_message_chunk, is_global_noised_id,
+    is_opaque_global_sender_id, normalize_sync2_conversation, parse_partition_conv_id,
+    sync2_message_to_stored_message_with_names, Sync2ConversationRecord, Sync2MessageChunk,
+    ZNoiseIdMap,
 };
 use crate::sync_state::{
     SyncFailureReason, SyncProgressSnapshot, SyncSessionOptions, SyncSessionRegistry,
@@ -4486,16 +4489,17 @@ pub fn remove_sync_v2_session(sync_id: &str) {
 }
 
 
-/// Decompress, decode (`Sync2.Conversation.SyncChunk` or `Sync2.Message.SyncChunk`), normalize,
-/// and persist decrypted Sync V2 plaintext chunks inside a blocking worker thread using a single
-/// SQLite `conn.transaction()` scoped to the captured `uin`.
-fn decode_and_persist_sync_v2_plaintexts_blocking(
-    uin: &str,
-    my_name: &str,
+enum DecodedSyncV2Batch {
+    Empty,
+    Conversations(Vec<Sync2ConversationRecord>),
+    Messages(Sync2MessageChunk),
+}
+
+/// Decompress and protobuf-decode decrypted Sync V2 plaintext chunks without touching SQLite.
+fn decode_sync_v2_plaintexts_blocking(
     plaintext_chunks: Vec<Vec<u8>>,
     is_conv_session: bool,
-    noise_map: &ZNoiseIdMap,
-) -> Result<(usize, Vec<Sync2ConversationRecord>)> {
+) -> Result<DecodedSyncV2Batch> {
     let mut parts: Vec<u8> = Vec::new();
     for chunk in plaintext_chunks {
         if chunk.is_empty() {
@@ -4516,7 +4520,7 @@ fn decode_and_persist_sync_v2_plaintexts_blocking(
         }
     }
     if parts.is_empty() {
-        return Ok((0, Vec::new()));
+        return Ok(DecodedSyncV2Batch::Empty);
     }
     let decompressed =
         try_decompress_sync_payload_owned_with_limit(parts, MAX_SYNC_PAYLOAD_DECOMPRESSED_BYTES)
@@ -4525,7 +4529,7 @@ fn decode_and_persist_sync_v2_plaintexts_blocking(
     if is_conv_session {
         let conv_chunk = decode_sync2_conversation_chunk(&decompressed)
             .map_err(|e| anyhow::anyhow!("decode conversation chunk failed: {e}"))?;
-        return Ok((0, conv_chunk.conversations));
+        return Ok(DecodedSyncV2Batch::Conversations(conv_chunk.conversations));
     }
 
     let msg_chunk = decode_sync2_message_chunk(&decompressed).map_err(|e| {
@@ -4534,121 +4538,365 @@ fn decode_and_persist_sync_v2_plaintexts_blocking(
             decompressed.len()
         )
     })?;
-    drop(decompressed);
+    Ok(DecodedSyncV2Batch::Messages(msg_chunk))
+}
 
-    chat::with_account_storage_lock(|| -> Result<(usize, Vec<Sync2ConversationRecord>)> {
-    let db_path = store::db_path_for_account(uin);
-    let mut store = MessageStore::open(&db_path)?;
-    if crate::account_manager::is_safe_uin(uin) {
-        store.ensure_storage_owner(uin)?;
-    }
-    let mut cached_threads = chat::load_threads_cache_for(uin);
-    let mut stored_threads: Vec<StoredThread> = Vec::new();
-    let mut all_messages: Vec<StoredMessage> = Vec::new();
-
-    for part in &msg_chunk.partitions {
-        let (thread_id, is_group) = match parse_partition_conv_id(&part.id, noise_map) {
-            Some(resolved) => resolved,
-            None => {
-                let (mapped_id, mapped_grp) = map_sync_v2_partition_id(&part.id);
-                if mapped_id.is_empty() || is_global_noised_id(&mapped_id) {
-                    crate::logger::log_sync(&format!(
-                        "v2_drop_unresolved_partition part={}",
-                        part.id
-                    ));
-                    continue;
-                }
-                let is_grp = mapped_grp.unwrap_or(false);
-                (chat::canonical_thread_id(&mapped_id, is_grp), is_grp)
+fn seed_display_names_from_threads(threads: &[Thread], out: &mut HashMap<String, String>) {
+    for t in threads {
+        if !t.is_group {
+            let name = t.name.trim();
+            if !name.is_empty()
+                && !chat::is_placeholder_thread_name(name, &t.id)
+                && !is_opaque_global_sender_id(name)
+            {
+                out.entry(t.id.clone()).or_insert_with(|| name.to_string());
             }
-        };
-
-        let cached_matches = |t: &Thread| {
-            t.id == thread_id
-                || (is_group && t.is_group && chat::canonical_group_id(&t.id) == thread_id)
-        };
-        if !thread_id.is_empty() && !cached_threads.iter().any(cached_matches) {
-            let short: String = thread_id.chars().take(8).collect();
-            cached_threads.push(Thread {
-                id: thread_id.clone(),
-                name: format!("Hội thoại {short}"),
-                is_group,
-                ..Default::default()
-            });
         }
+        for m in &t.presentation.members {
+            let name = m.name.trim();
+            if !m.id.trim().is_empty()
+                && !name.is_empty()
+                && !is_opaque_global_sender_id(name)
+                && !name.bytes().all(|b| b.is_ascii_digit())
+            {
+                out.entry(m.id.trim().to_string())
+                    .or_insert_with(|| name.to_string());
+            }
+        }
+    }
+}
 
-        let peer_thread_name = cached_threads
-            .iter()
-            .find(|t| cached_matches(t) && !t.is_group)
-            .map(|t| t.name.trim().to_owned())
-            .filter(|name| {
-                !name.is_empty() && !chat::is_placeholder_thread_name(name, &thread_id)
-            })
-            .unwrap_or_default();
+/// Normalize and persist a decoded [`Sync2MessageChunk`] inside a blocking worker thread
+/// using a single SQLite transaction scoped to `uin`.
+fn persist_sync_v2_message_chunk_blocking(
+    uin: &str,
+    my_name: &str,
+    msg_chunk: Sync2MessageChunk,
+    noise_map: &ZNoiseIdMap,
+    resolved_sender_names: &HashMap<String, String>,
+) -> Result<usize> {
+    chat::with_account_storage_lock(|| -> Result<usize> {
+        let db_path = store::db_path_for_account(uin);
+        let mut store = MessageStore::open(&db_path)?;
+        if crate::account_manager::is_safe_uin(uin) {
+            store.ensure_storage_owner(uin)?;
+        }
+        let mut cached_threads = chat::load_threads_cache_for(uin);
+        let mut uid_to_name = resolved_sender_names.clone();
+        seed_display_names_from_threads(&cached_threads, &mut uid_to_name);
+        let mut stored_threads: Vec<StoredThread> = Vec::new();
+        let mut all_messages: Vec<StoredMessage> = Vec::new();
 
-        let mut decoded_batch: Vec<(StoredMessage, u64)> = Vec::with_capacity(part.messages.len());
-        let mut max_ts: i64 = 0;
-        let mut min_ts: i64 = 0;
-        for rec in &part.messages {
-            if let Some(sm) = sync2_message_to_stored_message(
-                rec,
-                &part.id,
+        for part in &msg_chunk.partitions {
+            let (thread_id, is_group) = match parse_partition_conv_id(&part.id, noise_map) {
+                Some(resolved) => resolved,
+                None => {
+                    let (mapped_id, mapped_grp) = map_sync_v2_partition_id(&part.id);
+                    if mapped_id.is_empty() || is_global_noised_id(&mapped_id) {
+                        crate::logger::log_sync(&format!(
+                            "v2_drop_unresolved_partition part={}",
+                            part.id
+                        ));
+                        continue;
+                    }
+                    let is_grp = mapped_grp.unwrap_or(false);
+                    (chat::canonical_thread_id(&mapped_id, is_grp), is_grp)
+                }
+            };
+
+            let cached_matches = |t: &Thread| {
+                t.id == thread_id
+                    || (is_group && t.is_group && chat::canonical_group_id(&t.id) == thread_id)
+            };
+            if !thread_id.is_empty() && !cached_threads.iter().any(cached_matches) {
+                let short: String = thread_id.chars().take(8).collect();
+                cached_threads.push(Thread {
+                    id: thread_id.clone(),
+                    name: format!("Hội thoại {short}"),
+                    is_group,
+                    ..Default::default()
+                });
+            }
+
+            let peer_thread_name = cached_threads
+                .iter()
+                .find(|t| cached_matches(t) && !t.is_group)
+                .map(|t| t.name.trim().to_owned())
+                .filter(|name| {
+                    !name.is_empty()
+                        && !chat::is_placeholder_thread_name(name, &thread_id)
+                        && !is_opaque_global_sender_id(name)
+                })
+                .unwrap_or_default();
+
+            let mut decoded_batch: Vec<(StoredMessage, u64)> =
+                Vec::with_capacity(part.messages.len());
+            let mut max_ts: i64 = 0;
+            let mut min_ts: i64 = 0;
+            for rec in &part.messages {
+                if let Some(sm) = sync2_message_to_stored_message_with_names(
+                    rec,
+                    &part.id,
+                    uin,
+                    my_name,
+                    &peer_thread_name,
+                    noise_map,
+                    Some(&uid_to_name),
+                ) {
+                    if sm.ts > max_ts {
+                        max_ts = sm.ts;
+                    }
+                    if sm.ts > 0 && (min_ts == 0 || sm.ts < min_ts) {
+                        min_ts = sm.ts;
+                    }
+                    decoded_batch.push((sm, rec.client_id));
+                }
+            }
+            record_stage0_partition_stat(&part.id, part.messages.len(), min_ts);
+
+            let cached_ref = cached_threads.iter().find(|t| cached_matches(t));
+            backfill_sync2_partition_quotes(&mut decoded_batch, cached_ref);
+
+            if !decoded_batch.is_empty() {
+                let t_name = cached_threads
+                    .iter()
+                    .find(|t| cached_matches(t))
+                    .map(|t| t.name.clone())
+                    .unwrap_or_else(|| {
+                        let short: String = thread_id.chars().take(8).collect();
+                        format!("Hội thoại {short}")
+                    });
+                stored_threads.push(StoredThread {
+                    thread_id: thread_id.clone(),
+                    name: t_name,
+                    is_group,
+                    last_ts: max_ts,
+                    ..Default::default()
+                });
+                all_messages.extend(decoded_batch.into_iter().map(|(sm, _)| sm));
+            }
+
+            crate::logger::log_sync(&format!(
+                "v2_part part={} -> tid={} msgs={}",
+                part.id,
+                thread_id,
+                part.messages.len()
+            ));
+        }
+        drop(msg_chunk);
+
+        let imported = if all_messages.is_empty() && stored_threads.is_empty() {
+            0
+        } else {
+            store.upsert_sync_batch(&stored_threads, &all_messages)?
+        };
+        let _ = store.hydrate_threads(&mut cached_threads, 50);
+        chat::save_threads_cache_for(uin, &cached_threads);
+        Ok(imported)
+    })
+}
+
+/// Decompress, decode (`Sync2.Conversation.SyncChunk` or `Sync2.Message.SyncChunk`), normalize,
+/// and persist decrypted Sync V2 plaintext chunks inside a blocking worker thread.
+fn decode_and_persist_sync_v2_plaintexts_blocking(
+    uin: &str,
+    my_name: &str,
+    plaintext_chunks: Vec<Vec<u8>>,
+    is_conv_session: bool,
+    noise_map: &ZNoiseIdMap,
+) -> Result<(usize, Vec<Sync2ConversationRecord>)> {
+    match decode_sync_v2_plaintexts_blocking(plaintext_chunks, is_conv_session)? {
+        DecodedSyncV2Batch::Empty => Ok((0, Vec::new())),
+        DecodedSyncV2Batch::Conversations(convs) => Ok((0, convs)),
+        DecodedSyncV2Batch::Messages(msg_chunk) => {
+            let empty_names = HashMap::new();
+            let imported = persist_sync_v2_message_chunk_blocking(
                 uin,
                 my_name,
-                &peer_thread_name,
+                msg_chunk,
                 noise_map,
-            ) {
-                if sm.ts > max_ts {
-                    max_ts = sm.ts;
-                }
-                if sm.ts > 0 && (min_ts == 0 || sm.ts < min_ts) {
-                    min_ts = sm.ts;
-                }
-                decoded_batch.push((sm, rec.client_id));
+                &empty_names,
+            )?;
+            Ok((imported, Vec::new()))
+        }
+    }
+}
+
+/// Collect distinct numeric non-self sender/quote UIDs inside a [`Sync2MessageChunk`].
+fn collect_numeric_uids_in_chunk(
+    chunk: &Sync2MessageChunk,
+    self_uid: &str,
+    noise_map: &ZNoiseIdMap,
+) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let self_t = self_uid.trim();
+    let mut push_uid = |raw: &str| {
+        let local = noise_map.resolve_to_local(raw).trim();
+        if !local.is_empty()
+            && local != "0"
+            && local != "-1"
+            && local != self_t
+            && local.bytes().all(|b| b.is_ascii_digit())
+            && seen.insert(local.to_string())
+        {
+            out.push(local.to_string());
+        }
+    };
+    for part in &chunk.partitions {
+        for rec in &part.messages {
+            push_uid(&rec.sender_id);
+            if let Some(q) = rec.meta.as_ref().and_then(|m| m.quote.as_ref()) {
+                push_uid(&q.owner_id);
             }
         }
-        record_stage0_partition_stat(&part.id, part.messages.len(), min_ts);
-
-        let cached_ref = cached_threads.iter().find(|t| cached_matches(t));
-        backfill_sync2_partition_quotes(&mut decoded_batch, cached_ref);
-
-        if !decoded_batch.is_empty() {
-            let t_name = cached_threads
-                .iter()
-                .find(|t| cached_matches(t))
-                .map(|t| t.name.clone())
-                .unwrap_or_else(|| {
-                    let short: String = thread_id.chars().take(8).collect();
-                    format!("Hội thoại {short}")
-                });
-            stored_threads.push(StoredThread {
-                thread_id: thread_id.clone(),
-                name: t_name,
-                is_group,
-                last_ts: max_ts,
-                ..Default::default()
-            });
-            all_messages.extend(decoded_batch.into_iter().map(|(sm, _)| sm));
-        }
-
-        crate::logger::log_sync(&format!(
-            "v2_part part={} -> tid={} msgs={}",
-            part.id,
-            thread_id,
-            part.messages.len()
-        ));
     }
-    drop(msg_chunk);
+    out
+}
 
-    let imported = if all_messages.is_empty() && stored_threads.is_empty() {
-        0
+/// Fetch display names for numeric `uids` not already present in `known_names`.
+async fn fetch_missing_sender_display_names(
+    s: &Session,
+    uids: &[String],
+    known_names: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let missing: Vec<String> = uids
+        .iter()
+        .filter(|u| !known_names.contains_key(u.as_str()))
+        .cloned()
+        .collect();
+    let mut resolved = HashMap::new();
+    for chunk in missing.chunks(50) {
+        if let Ok(profiles) = chat::get_mini_profiles(s, chunk).await {
+            for (uid, profile) in profiles {
+                if let Some(name) =
+                    chat::pick_str(&profile, &["displayName", "zaloName", "name", "display_name"])
+                {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty()
+                        && !is_opaque_global_sender_id(trimmed)
+                        && !trimmed.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        resolved.insert(uid, trimmed.to_string());
+                    }
+                }
+            }
+        }
+    }
+    resolved
+}
+
+/// Decrypt any unresolved base32 `globalNoisedId` entries via `/api/gid/decrypt` (`cmd 12054`).
+async fn decrypt_missing_global_ids(
+    s: &Session,
+    raw_ids: Vec<String>,
+    noise_map: &mut ZNoiseIdMap,
+) -> HashMap<String, String> {
+    let mut unresolved: Vec<String> = raw_ids
+        .into_iter()
+        .filter(|g| noise_map.resolve_to_local(g) == g.as_str())
+        .collect();
+    for attempt in 0..2 {
+        if unresolved.is_empty() {
+            break;
+        }
+        let (decoded, err) = chat::decrypt_global_noise_ids_partial(s, &unresolved).await;
+        for (global, local) in decoded {
+            noise_map.insert_pair(&local, &global);
+        }
+        unresolved.retain(|g| noise_map.resolve_to_local(g) == g.as_str());
+        if let Some(err) = err {
+            crate::logger::log_sync(&format!(
+                "decrypt_global_noise_ids(senders) attempt {} failed (remaining={}): {err}",
+                attempt + 1,
+                unresolved.len()
+            ));
+        }
+    }
+    merge_sync_v2_noise_map(noise_map);
+    let mut gid_to_uid = HashMap::new();
+    for (g, l) in &noise_map.global_to_local {
+        if !l.is_empty() && l != "0" && l.bytes().all(|b| b.is_ascii_digit()) {
+            gid_to_uid.insert(g.clone(), l.clone());
+        }
+    }
+    gid_to_uid
+}
+
+/// Decrypt previously stored base32 `globalNoisedId` senders and resolve missing group member
+/// names in SQLite for `uin`, returning affected `thread_id` values.
+pub async fn repair_unresolved_global_senders_in_store(
+    s: &Session,
+    uin: &str,
+) -> Result<Vec<String>> {
+    if s.login.is_none() || !crate::account_manager::is_safe_uin(uin) {
+        return Ok(Vec::new());
+    }
+    let uin_owned = uin.to_string();
+    let (unresolved_gids, unnamed_uids, mut known_names) =
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            chat::with_account_storage_lock(|| -> Result<_> {
+                let db_path = store::db_path_for_account(&uin_owned);
+                let store = MessageStore::open(&db_path)?;
+                let gids = store.collect_unresolved_global_sender_ids()?;
+                let uids = store.collect_unnamed_group_sender_uids(500)?;
+                let cached = chat::load_threads_cache_for(&uin_owned);
+                let mut known = HashMap::new();
+                seed_display_names_from_threads(&cached, &mut known);
+                Ok((gids, uids, known))
+            })
+        })
+        .await??;
+
+    if unresolved_gids.is_empty() && unnamed_uids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut noise_map = snapshot_sync_v2_noise_map();
+    let gid_to_uid = if unresolved_gids.is_empty() {
+        HashMap::new()
     } else {
-        store.upsert_sync_batch(&stored_threads, &all_messages)?
+        decrypt_missing_global_ids(s, unresolved_gids, &mut noise_map).await
     };
-    let _ = store.hydrate_threads(&mut cached_threads, 50);
-    chat::save_threads_cache_for(uin, &cached_threads);
-    Ok((imported, Vec::new()))
+
+    let mut candidate_uids: Vec<String> = Vec::new();
+    let mut seen_uids = HashSet::new();
+    for uid in gid_to_uid.values().chain(unnamed_uids.iter()) {
+        let trimmed = uid.trim();
+        if !trimmed.is_empty()
+            && trimmed != "0"
+            && trimmed != uin
+            && trimmed.bytes().all(|b| b.is_ascii_digit())
+            && seen_uids.insert(trimmed.to_string())
+        {
+            candidate_uids.push(trimmed.to_string());
+        }
+    }
+    let fetched_names = fetch_missing_sender_display_names(s, &candidate_uids, &known_names).await;
+    known_names.extend(fetched_names);
+
+    if gid_to_uid.is_empty() && known_names.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let uin_write = uin.to_string();
+    tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
+        chat::with_account_storage_lock(|| -> Result<Vec<String>> {
+            let db_path = store::db_path_for_account(&uin_write);
+            let mut store = MessageStore::open(&db_path)?;
+            if crate::account_manager::is_safe_uin(&uin_write) {
+                store.ensure_storage_owner(&uin_write)?;
+            }
+            let affected = store.repair_global_sender_identities(&gid_to_uid, &known_names)?;
+            if !affected.is_empty() {
+                let mut cached = chat::load_threads_cache_for(&uin_write);
+                let _ = store.hydrate_threads(&mut cached, 50);
+                chat::save_threads_cache_for(&uin_write, &cached);
+            }
+            Ok(affected)
+        })
     })
+    .await?
 }
 
 /// Download, decrypt, decompress, normalize, and persist a Sync V2 message batch (`batchType == 1`).
@@ -4695,10 +4943,10 @@ pub(crate) async fn import_sync_v2_messages_inner(
         .map(|l| l.display_name.clone())
         .unwrap_or_else(|| "Tôi".into());
     let is_conv_session = sync_id.is_some_and(is_sync_v2_conv_session);
-    let noise_map = snapshot_sync_v2_noise_map();
+    let mut noise_map = snapshot_sync_v2_noise_map();
+    let uin_decode = uin.clone();
 
-    let _batch_guard = SYNC_V2_BATCH_LOCK.lock().await;
-    let (imported, convs) = tokio::task::spawn_blocking(move || -> Result<_> {
+    let (decoded, mut known_names) = tokio::task::spawn_blocking(move || -> Result<(DecodedSyncV2Batch, HashMap<String, String>)> {
         let frames = split_sync_v2_frames(&bytes)?;
         if frames.is_empty() {
             anyhow::bail!("gói sync rỗng (không có frame nào)");
@@ -4712,16 +4960,46 @@ pub(crate) async fn import_sync_v2_messages_inner(
             plaintexts.push(plaintext);
         }
         drop(bytes);
-        decode_and_persist_sync_v2_plaintexts_blocking(
-            &uin,
-            &my_name,
-            plaintexts,
-            is_conv_session,
-            &noise_map,
-        )
+        let decoded = decode_sync_v2_plaintexts_blocking(plaintexts, is_conv_session)?;
+        let mut known_names = HashMap::new();
+        if matches!(decoded, DecodedSyncV2Batch::Messages(_)) {
+            let cached_for_names =
+                chat::with_account_storage_lock(|| chat::load_threads_cache_for(&uin_decode));
+            seed_display_names_from_threads(&cached_for_names, &mut known_names);
+        }
+        Ok((decoded, known_names))
     })
     .await??;
-    drop(_batch_guard);
+
+    let (imported, convs) = match decoded {
+        DecodedSyncV2Batch::Empty => (0, Vec::new()),
+        DecodedSyncV2Batch::Conversations(convs) => (0, convs),
+        DecodedSyncV2Batch::Messages(msg_chunk) => {
+            let unresolved_gids =
+                collect_unresolved_sync2_message_global_ids(&msg_chunk, &noise_map);
+            if !unresolved_gids.is_empty() {
+                let _ = decrypt_missing_global_ids(s, unresolved_gids, &mut noise_map).await;
+            }
+            let candidate_uids = collect_numeric_uids_in_chunk(&msg_chunk, &uin, &noise_map);
+            let fetched_names =
+                fetch_missing_sender_display_names(s, &candidate_uids, &known_names).await;
+            known_names.extend(fetched_names);
+
+            let _batch_guard = SYNC_V2_BATCH_LOCK.lock().await;
+            let imported = tokio::task::spawn_blocking(move || -> Result<usize> {
+                persist_sync_v2_message_chunk_blocking(
+                    &uin,
+                    &my_name,
+                    msg_chunk,
+                    &noise_map,
+                    &known_names,
+                )
+            })
+            .await??;
+            drop(_batch_guard);
+            (imported, Vec::new())
+        }
+    };
     drop(_dl_permit);
 
     if let Some(sid) = sync_id {

@@ -1557,6 +1557,19 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Returns `true` when `name` is a real displayable sender name rather than empty,
+/// `"0"`, numeric UIDs, generic placeholders (`"Hội thoại ..."`, `"Người dùng ..."`),
+/// or unresolved 20-40 char base32 `globalNoisedId` strings.
+pub fn is_displayable_sender_name(name: &str) -> bool {
+    let t = name.trim();
+    !t.is_empty()
+        && t != "0"
+        && !t.starts_with("Hội thoại ")
+        && !t.starts_with("Người dùng ")
+        && !t.bytes().all(|b| b.is_ascii_digit())
+        && !crate::sync_proto::is_opaque_global_sender_id(t)
+}
+
 /// Names tagged in `msg`, taken from `mentions` (live) or `meta/mentionsList` (history).
 /// `pos`/`len` are UTF-16 offsets into the text, as produced by the Zalo web client.
 /// `None` when the message carries no mention data.
@@ -1571,7 +1584,7 @@ fn mention_names(msg: &ChatMessage, text: &str) -> Option<Vec<String>> {
             .reply_to_sender
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "0" && !s.chars().all(|c| c.is_ascii_digit()))
+            .filter(|s| is_displayable_sender_name(s))
         {
             if text.contains(&format!("@{rs}")) {
                 return Some(vec![rs.to_string()]);
@@ -6434,9 +6447,13 @@ pub(super) fn render_chat_bubble(
     md: MdOptions,
     voice_playback: Option<&VoicePlaybackView<'_>>,
 ) -> Option<BubbleAction> {
-    let avail_w = (ui.available_width() - 8.0).max(140.0);
-    let max_bubble_width = (avail_w * 0.72).clamp(140.0, 520.0).min(avail_w);
-    let max_text_width = (max_bubble_width - 24.0).max(90.0);
+    let raw_avail_w = (ui.available_width() - 8.0).max(0.0);
+    let avail_w = raw_avail_w.max(140.0_f32.min(raw_avail_w));
+    let max_bubble_width = (avail_w * 0.72)
+        .max(140.0_f32.min(avail_w))
+        .min(520.0)
+        .min(avail_w);
+    let max_text_width = (max_bubble_width - 24.0).max(0.0);
     // Tin đã biến mất: vô hiệu mọi media/link card — chỉ render text hệ thống.
     let vanished = msg.text.trim() == crate::chat::VANISH_EXPIRED_TEXT;
     let recalled_plain = msg.text.trim() == "[Tin nhắn đã thu hồi]"
@@ -6514,7 +6531,7 @@ pub(super) fn render_chat_bubble(
         let who = msg
             .reply_to_sender
             .as_deref()
-            .filter(|sn| !sn.is_empty() && !sn.chars().all(|c| c.is_ascii_digit()))
+            .filter(|sn| is_displayable_sender_name(sn))
             .unwrap_or("Tin nhắn trích dẫn");
         let q_who_w = ui.fonts(|f| {
             f.layout_no_wrap(who.to_string(), FontId::proportional(11.5), Color32::WHITE)
@@ -6537,9 +6554,7 @@ pub(super) fn render_chat_bubble(
         && !is_anti_recalled_msg
         && quote_view.is_none();
 
-    let sender_is_name = !msg.sender.is_empty()
-        && msg.sender != "0"
-        && !msg.sender.chars().all(|c| c.is_ascii_digit());
+    let sender_is_name = is_displayable_sender_name(&msg.sender);
     let show_group_sender = !msg.is_outgoing && !prev_same_sender && is_group && sender_is_name;
 
     // Pre-measure exact content width for both outgoing and incoming bubbles so every bubble,
@@ -6814,7 +6829,8 @@ pub(super) fn render_chat_bubble(
     } else {
         10.0_f32
     };
-    let content_width = content_width.min((ui.available_width() - h_margin * 2.0 - 16.0).max(120.0));
+    let max_inner_w = (ui.available_width() - h_margin * 2.0 - 16.0).max(0.0);
+    let content_width = content_width.min(max_inner_w);
     let total_bubble_w = content_width + h_margin * 2.0 + 2.0;
 
     if msg.is_outgoing {
@@ -7034,9 +7050,11 @@ pub(super) fn render_chat_bubble(
     } else {
         ui.horizontal_top(|ui| {
             let display_sender = if sender_is_name {
-                &msg.sender
-            } else {
+                msg.sender.as_str()
+            } else if is_displayable_sender_name(thread_name) {
                 thread_name
+            } else {
+                "Thành viên"
             };
             let sender_accent = avatar_color_for(display_sender, false);
 
@@ -8498,7 +8516,7 @@ pub(super) fn render_quote_block_with_media(
                     let who = msg
                         .reply_to_sender
                         .as_deref()
-                        .filter(|sn| !sn.is_empty() && !sn.chars().all(|c| c.is_ascii_digit()))
+                        .filter(|sn| is_displayable_sender_name(sn))
                         .unwrap_or("Tin nhắn trích dẫn");
                     ui.label(RichText::new(who).color(bar_col).size(11.5).strong());
                     ui.add(

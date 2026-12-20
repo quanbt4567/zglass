@@ -1092,14 +1092,22 @@ pub struct PolledControlEvents {
 /// only to drive version-guarded authoritative list reconciliation, while `archived_chat_status`
 /// updates are converted into [`PolledControlEvents::archived_status_needs_resync`] so stale
 /// cursor-`1` replay values cannot overwrite current account settings.
-pub fn decode_polled_control_events(
+/// Decode a polled `lp_control` payload with optional `self_uin` for self-read vs peer-read separation.
+pub fn decode_polled_control_events_for_account(
     data_node: &Value,
     is_initial_cursor: bool,
     now_sec: i64,
+    self_uin: Option<&str>,
 ) -> PolledControlEvents {
     let mute = crate::chat::extract_mute_controls(data_node, now_sec);
-    let (typing, seen) = crate::chat::extract_typing_and_seen_controls(data_node);
-    let clear_unreads = crate::unread::extract_clear_unreads_with_default(data_node, false);
+    let (typing, mut seen, ctrl_self_clears) =
+        crate::chat::extract_typing_seen_and_self_clear_controls(data_node, self_uin);
+    let (status_seen, status_self_clears) =
+        crate::chat::extract_status_seen_and_self_clear_unreads(data_node, false, self_uin);
+    seen.extend(status_seen);
+    let mut clear_unreads = crate::unread::extract_clear_unreads_with_default(data_node, false);
+    clear_unreads.extend(ctrl_self_clears);
+    clear_unreads.extend(status_self_clears);
     let archived_chat = crate::chat::extract_archived_chat_controls(data_node);
     let archived_chat_status = crate::chat::extract_archived_chat_status_controls(data_node);
     if is_initial_cursor {
@@ -1156,6 +1164,15 @@ pub fn decode_polled_control_events(
     }
 }
 
+/// Decode a polled `lp_control` payload without an explicit account UIN.
+pub fn decode_polled_control_events(
+    data_node: &Value,
+    is_initial_cursor: bool,
+    now_sec: i64,
+) -> PolledControlEvents {
+    decode_polled_control_events_for_account(data_node, is_initial_cursor, now_sec, None)
+}
+
 /// Poll `lp_control` (`getControllFromPolling`, cmd `99101`) once and return all decoded
 /// control events including `archived_chat` and `my_settings` updates.
 ///
@@ -1190,7 +1207,13 @@ pub async fn poll_control_events_full(
     state.update_from_response(data_node);
     crate::chat::dispatch_file_done_controls(data_node);
     let decode_now = crate::login::unix_now();
-    let events = decode_polled_control_events(data_node, is_initial_cursor, decode_now);
+    let self_uin = s.login.as_ref().map(|l| l.uin.as_str());
+    let events = decode_polled_control_events_for_account(
+        data_node,
+        is_initial_cursor,
+        decode_now,
+        self_uin,
+    );
     if !is_initial_cursor && !events.voip.is_empty() {
         trace_line(
             "CTRL",

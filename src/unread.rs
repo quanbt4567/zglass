@@ -262,12 +262,20 @@ pub fn extract_clear_unreads_with_default(
                 for item in arr {
                     items.push((item.clone(), default_is_group));
                 }
-            } else if let Some(arr) = inner.as_array() {
+            }
+            if let Some(arr) = inner.get("groupClearUnreads").and_then(Value::as_array) {
                 for item in arr {
-                    items.push((item.clone(), default_is_group));
+                    items.push((item.clone(), true));
                 }
-            } else if inner.is_object() {
-                items.push((inner, default_is_group));
+            }
+            if inner.get("clearUnreads").is_none() && inner.get("groupClearUnreads").is_none() {
+                if let Some(arr) = inner.as_array() {
+                    for item in arr {
+                        items.push((item.clone(), default_is_group));
+                    }
+                } else if inner.is_object() {
+                    items.push((inner, default_is_group));
+                }
             }
             found_bucket = true;
         }
@@ -279,7 +287,9 @@ pub fn extract_clear_unreads_with_default(
             }
         } else if data.is_object()
             && (data.get("lastMsgId").is_some()
-                || data.get("lastSeenMsgId").is_some())
+                || data.get("lastSeenMsgId").is_some()
+                || data.get("realMsgId").is_some()
+                || data.get("msgId").is_some())
         {
             items.push((data.clone(), default_is_group));
         }
@@ -297,6 +307,8 @@ pub fn extract_clear_unreads_with_default(
             .or_else(|| string(&entry, "groupId"))
             .or_else(|| string(&entry, "threadId"))
             .or_else(|| string(&entry, "userId"))
+            .or_else(|| string(&entry, "fromUid"))
+            .or_else(|| string(&entry, "uid"))
         else {
             continue;
         };
