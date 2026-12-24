@@ -449,8 +449,6 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       MACOSX_DEPLOYMENT_TARGET: "10.15"
-      CFLAGS: "-mmacosx-version-min=10.15"
-      CXXFLAGS: "-mmacosx-version-min=10.15"
       LIBOPUS_STATIC: "1"
       LIBOPUS_NO_PKG: "1"
       OPUS_STATIC: "1"
@@ -474,6 +472,7 @@ jobs:
           VER="${VERSION:-0.0.3}"
 
           echo "=== Building macOS 10.15 Catalina (x86_64-apple-darwin, core Rust engine) ==="
+          CMAKE_TOOLCHAIN_FILE_x86_64_apple_darwin="$PWD/packaging/macos/toolchain-x86_64-catalina.cmake" \
           CMAKE_TOOLCHAIN_FILE="$PWD/packaging/macos/toolchain-x86_64-catalina.cmake" \
             cargo build --release --locked --target x86_64-apple-darwin --bin zglass
 
