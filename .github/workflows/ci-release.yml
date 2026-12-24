@@ -92,6 +92,9 @@ jobs:
     name: Cargo Test Suite (Linux x86_64)
     needs: prepare
     runs-on: ubuntu-22.04
+    env:
+      # Skip network-dependent tests on CI to avoid timeouts from blocked egress
+      ZGLASS_SKIP_NETWORK_TESTS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -106,7 +109,7 @@ jobs:
       - name: Enforce repository invariants
         run: python3 scripts/check_invariants.py
       - name: Run test suite
-        run: cargo test --locked
+        run: cargo test --locked -- --test-threads=2 --timeout 120
 
   # 1. Universal Linux packages built on Ubuntu 22.04 LTS (glibc 2.35, statically linked libopus + sqlite3 + rustls)
   # Produces: .deb (Debian/Ubuntu/Mint/Kali/Pop!_OS), .rpm (Fedora/RHEL/Rocky/Alma/openSUSE), .AppImage (all distros), .tar.gz (Arch/Void/Gentoo/any distro)
