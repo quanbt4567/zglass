@@ -5,6 +5,12 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.3.15] - 2026-12-24
+
+### Sao chép tin nhắn để sửa nhanh (Copy-to-composer)
+
+- Thêm menu **«Sao chép để sửa»** khi bấm chuột phải / `⋯` trên bất kỳ tin nhắn văn bản nào: nội dung tin sẽ được đổ vào khung soạn thảo, bạn chỉnh sửa lại rồi gửi — khắc phục việc Zalo PC gốc không cho chỉnh sửa tin đã gửi mà vẫn muốn gửi lại tông nhầm/cập nhật nội dung.
+
 ## [0.3.14] - 2026-12-21
 
 ### Nâng cấp toàn diện Trợ lý AI Toàn Cục & AI trong khung chat (Streaming, Tìm sâu SQLite, 13 tác vụ)

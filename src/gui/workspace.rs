@@ -11524,6 +11524,13 @@ impl ZaloGuiApp {
                                 } => {
                                     self.open_image_print_modal(url, fallback_url, title);
                                 }
+
+    BubbleAction::CopyToComposer => {
+        self.input_message = m.text.clone();
+        self.show_toast(
+            "📋 Đã đưa nội dung tin nhắn vào khung soạn thảo — sửa và gửi lại nhé",
+        );
+    }
                                 BubbleAction::CopyImage { url, fallback_url } => {
                                     self.trigger_copy_image_from_url(ctx, url, fallback_url);
                                 }

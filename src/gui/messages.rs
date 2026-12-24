@@ -7325,6 +7325,8 @@ pub(super) enum BubbleAction {
         url: String,
         fallback_url: Option<String>,
     },
+    /// Copy message text into composer draft for quick edit & re-send.
+    CopyToComposer,
     /// Save every photo of an album into a new Downloads subfolder named after today's date.
     SaveAlbum {
         /// Identifies the album so repeat clicks are ignored while it is still saving.
