@@ -5,11 +5,22 @@ Xem thêm quy ước tại [ADR 0003 — Chính sách Changelog & Release Notes]
 
 ## [Unreleased]
 
+## [0.3.16] - 2026-12-25
+
+### Cảm xúc mở rộng 54 emoji Zalo, Xem người thả cảm xúc, Bảo vệ chơi game toàn màn hình & macOS 10.15 Catalina
+
+- **Thả đầy đủ 54 cảm xúc Zalo trên tin nhắn:** Bên cạnh 6 biểu tượng mặc định (`👍 ❤️ 😆 😮 😢 😠`), bổ sung nút **`+`** ngay trên thanh cảm xúc chuột phải để mở bảng 48 emoji mở rộng chính chủ của Zalo (`😂 😘 😍 🍺 🌹 👏 🙏 💔 🎂 💩…`), gửi đúng cặp `rIcon`/`rType` và hiển thị màu Twemoji sắc nét cho cả người gửi lẫn người nhận.
+- **Xem chi tiết ai đã thả cảm xúc:** Bổ sung mục **«Xem ai đã thả cảm xúc»** ngay trong menu chuột phải, gợi ý trực tiếp khi rê chuột vào thanh cảm xúc, và nâng cấp bộ tra tên/avatar người thả từ danh sách thành viên nhóm, lịch sử tin nhắn đã tải và hội thoại trực tiếp.
+- **Tin nhắn nổi không làm văng game / ứng dụng toàn màn hình (Windows):** Tự động phát hiện trò chơi toàn màn hình, chế độ trình chiếu (`SHQueryUserNotificationState` — `QUNS_RUNNING_D3D_FULL_SCREEN` / `QUNS_BUSY` / `QUNS_PRESENTATION_MODE`) và cửa sổ không viền phủ kín màn hình để không tạo cửa sổ popup đè lên game; đồng thời bật chế độ không cướp tiêu điểm (`with_active(false)` + `WS_EX_NOACTIVATE`) cho cả popup gọn và popup đầy đủ trên màn hình desktop.
+- **Hoàn thiện nút «Sao chép để sửa» (Copy-to-composer):** Sửa lỗi bản v0.3.15 chưa gắn nút vào menu chuột phải; nay bấm **«Sao chép để sửa»** tự đổ nội dung vào khung soạn thảo, thoát chế độ sửa tin cũ và tự đặt con trỏ gõ ngay.
+- **Bổ sung gói riêng cho macOS 10.15 Catalina (Intel x86_64):** Tự động đóng gói `zglass-0.3.16-macos-legacy-10.15-catalina-x86_64.dmg` (`LSMinimumSystemVersion = 10.15`) với đầy đủ tính năng cốt lõi (nhắn tin, đăng nhập QR, gọi thoại/video, AI Hub, xem ảnh/tài liệu, thông báo hệ thống) mà không phụ thuộc helper macOS 11+.
+- **Sửa lỗi CI & dọn cảnh báo biên dịch:** Khôi phục pipeline `cargo test --locked`, sửa lỗi khai báo FFI `GlobalLock` lệch chữ ký trên Windows và loại bỏ các cảnh báo biên dịch còn sót.
+
 ## [0.3.15] - 2026-12-24
 
 ### Sao chép tin nhắn để sửa nhanh (Copy-to-composer)
 
-- Thêm menu **«Sao chép để sửa»** khi bấm chuột phải / `⋯` trên bất kỳ tin nhắn văn bản nào: nội dung tin sẽ được đổ vào khung soạn thảo, bạn chỉnh sửa lại rồi gửi — khắc phục việc Zalo PC gốc không cho chỉnh sửa tin đã gửi mà vẫn muốn gửi lại tông nhầm/cập nhật nội dung.
+- Thêm menu **«Sao chép để sửa»** khi bấm chuột phải / `⋯` trên bất kỳ tin nhắn văn bản nào: nội dung tin sẽ được đổ vào khung soạn thảo, bạn chỉnh sửa lại rồi gửi — khắc phục việc Zalo PC gốc không cho chỉnh sửa tin đã gửi mà vẫn muốn gửi lại tin nhầm/cập nhật nội dung.
 
 ## [0.3.14] - 2026-12-21
 

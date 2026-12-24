@@ -2,7 +2,9 @@
 //! method commits without a preedit (see vendor/egui-winit/PATCHES.md).
 
 use eframe::egui;
-use egui::{Event, ImeEvent, Key, Modifiers};
+use egui::{Event, ImeEvent};
+#[cfg(target_os = "linux")]
+use egui::{Key, Modifiers};
 
 /// Types each frame's events into a focused single-line `TextEdit` and returns its text.
 fn typed(frames: Vec<Vec<Event>>) -> String {
@@ -32,6 +34,7 @@ fn letters(s: &str) -> Vec<Vec<Event>> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 fn backspace() -> Event {
     Event::Key {
         key: Key::Backspace,

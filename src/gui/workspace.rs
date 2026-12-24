@@ -6330,7 +6330,7 @@ impl ZaloGuiApp {
                             let mut sec_board_open: bool =
                                 ui.ctx().data(|d| d.get_temp(sec_board_id)).unwrap_or(true);
                             let notes_expand_id = Id::new(("drw_board_notes", d_id.as_str()));
-                            let mut notes_expanded: bool =
+                            let notes_expanded: bool =
                                 ui.ctx().data(|d| d.get_temp(notes_expand_id)).unwrap_or(false);
 
                             egui::Frame::none()
@@ -11525,12 +11525,14 @@ impl ZaloGuiApp {
                                     self.open_image_print_modal(url, fallback_url, title);
                                 }
 
-    BubbleAction::CopyToComposer => {
-        self.input_message = m.text.clone();
-        self.show_toast(
-            "📋 Đã đưa nội dung tin nhắn vào khung soạn thảo — sửa và gửi lại nhé",
-        );
-    }
+                                BubbleAction::CopyToComposer => {
+                                    self.editing_message = None;
+                                    self.input_message = m.text.clone();
+                                    self.composer_focus_pending = true;
+                                    self.show_toast(
+                                        "📋 Đã đưa nội dung tin nhắn vào khung soạn thảo — sửa và gửi lại nhé",
+                                    );
+                                }
                                 BubbleAction::CopyImage { url, fallback_url } => {
                                     self.trigger_copy_image_from_url(ctx, url, fallback_url);
                                 }

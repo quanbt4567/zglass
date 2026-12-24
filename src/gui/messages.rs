@@ -748,7 +748,7 @@ pub(super) fn read_clipboard_image_to_png(
         }
         #[link(name = "kernel32")]
         extern "system" {
-            fn GlobalLock(h_mem: *mut std::ffi::c_void) -> *const u8;
+            fn GlobalLock(h_mem: *mut std::ffi::c_void) -> *mut u8;
             fn GlobalUnlock(h_mem: *mut std::ffi::c_void) -> i32;
             fn GlobalSize(h_mem: *mut std::ffi::c_void) -> usize;
         }
@@ -778,7 +778,7 @@ pub(super) fn read_clipboard_image_to_png(
                         let ptr = GlobalLock(hmem);
                         let len = GlobalSize(hmem);
                         if !ptr.is_null() && len > 8 {
-                            let bytes = std::slice::from_raw_parts(ptr, len).to_vec();
+                            let bytes = std::slice::from_raw_parts(ptr.cast_const(), len).to_vec();
                             GlobalUnlock(hmem);
                             if let Ok(dyn_img) = image::load_from_memory(&bytes) {
                                 CloseClipboard();
@@ -809,7 +809,7 @@ pub(super) fn read_clipboard_image_to_png(
                     continue;
                 }
                 // SAFETY: GlobalSize bounds this locked allocation; no borrowed data escapes.
-                let borrowed = std::slice::from_raw_parts(ptr, len);
+                let borrowed = std::slice::from_raw_parts(ptr.cast_const(), len);
                 let owned = crate::clipboard_dib::validate_dib(borrowed)
                     .ok()
                     .map(|_| borrowed.to_vec());
@@ -7436,6 +7436,16 @@ const BUBBLE_CTX_MENU_KEY: &str = "active_bubble_context_menu";
 const BUBBLE_CTX_OPEN_TIME_KEY: &str = "bubble_context_menu_open_time";
 const BUBBLE_TRANSLATE_SUB_KEY: &str = "bubble_translate_submenu";
 const BUBBLE_FLYOUT_RECT_KEY: &str = "bubble_translate_flyout_rect";
+const BUBBLE_EXT_REACT_OPEN_KEY: &str = "bubble_extended_reactions_open";
+
+/// Returns true when a message carries non-empty editable text for "Sao chép để sửa".
+pub(crate) fn can_copy_to_composer(msg: &ChatMessage) -> bool {
+    let trimmed = msg.text.trim();
+    !trimmed.is_empty()
+        && trimmed != crate::chat::VANISH_EXPIRED_TEXT
+        && trimmed != "[Tin nhắn đã thu hồi]"
+        && !trimmed.starts_with("[Đã thu hồi]")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ContextMenuMetrics {
@@ -7445,16 +7455,28 @@ struct ContextMenuMetrics {
 }
 
 /// Compute context menu dimensions from rendered rows alone so hover flyouts never shift size.
-fn compute_context_menu_metrics(msg: &ChatMessage, now_ms: i64) -> ContextMenuMetrics {
+fn compute_context_menu_metrics(
+    msg: &ChatMessage,
+    now_ms: i64,
+    ext_reactions_open: bool,
+) -> ContextMenuMetrics {
     let vanished = msg.text.trim() == crate::chat::VANISH_EXPIRED_TEXT;
     let has_reactions = !msg.reaction_summaries.is_empty() || !msg.reactions.is_empty();
-    let inner_w = if has_reactions { 220.0_f32 } else { 196.0_f32 };
+    let base_w = if has_reactions { 244.0_f32 } else { 220.0_f32 };
+    let inner_w = if ext_reactions_open {
+        base_w.max(256.0)
+    } else {
+        base_w
+    };
     let mut rows = 0_usize;
     if has_reactions && !vanished {
-        rows += 1;
+        rows += 2;
     }
     if !vanished {
         rows += 3;
+    }
+    if can_copy_to_composer(msg) {
+        rows += 1;
     }
     if !vanished && !msg.text.trim().is_empty() {
         rows += 1;
@@ -7490,7 +7512,12 @@ fn compute_context_menu_metrics(msg: &ChatMessage, now_ms: i64) -> ContextMenuMe
     }
     rows += 1;
     let outer_w = inner_w + 22.0;
-    let outer_h = 76.0 + rows as f32 * 31.0;
+    let ext_extra_h = if ext_reactions_open && !vanished {
+        176.0
+    } else {
+        0.0
+    };
+    let outer_h = 76.0 + ext_extra_h + rows as f32 * 31.0;
     ContextMenuMetrics {
         inner_w,
         outer_w,
@@ -7635,6 +7662,7 @@ fn open_bubble_context_menu(
         d.remove::<(String, Rect, u64)>(hover_id.with("state"));
         d.remove::<bool>(Id::new(BUBBLE_TRANSLATE_SUB_KEY));
         d.remove::<Rect>(Id::new(BUBBLE_FLYOUT_RECT_KEY));
+        d.remove::<bool>(Id::new(BUBBLE_EXT_REACT_OPEN_KEY));
     });
     ctx.request_repaint();
 }
@@ -7680,8 +7708,12 @@ pub(super) fn bubble_context_menu(
     let mut close_menu = false;
 
     let has_reactions = !msg.reaction_summaries.is_empty() || !msg.reactions.is_empty();
+    let ext_react_key = Id::new(BUBBLE_EXT_REACT_OPEN_KEY);
+    let mut ext_reactions_open: bool = ui
+        .ctx()
+        .data(|d| d.get_temp(ext_react_key).unwrap_or(false));
     let now_ms = crate::login::unix_now() * 1000;
-    let metrics = compute_context_menu_metrics(msg, now_ms);
+    let metrics = compute_context_menu_metrics(msg, now_ms, ext_reactions_open);
     let screen = ui.ctx().screen_rect();
     let menu_w = metrics.inner_w;
     let pos = clamp_context_menu_pos(menu_pos, screen, metrics.outer_w, metrics.outer_h);
@@ -7743,6 +7775,39 @@ pub(super) fn bubble_context_menu(
                                 close_menu = true;
                             }
                         }
+                        if !vanished {
+                            let more_resp = ui.add(
+                                egui::Button::new(
+                                    RichText::new(if ext_reactions_open {
+                                        lucide::MINUS
+                                    } else {
+                                        lucide::PLUS
+                                    })
+                                    .size(13.0)
+                                    .color(if ext_reactions_open {
+                                        pal.primary_hover
+                                    } else {
+                                        pal.text_secondary
+                                    }),
+                                )
+                                .fill(if ext_reactions_open {
+                                    pal.soft_tint(pal.primary)
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .min_size(Vec2::splat(22.0))
+                                .rounding(Rounding::same(4.0)),
+                            );
+                            let more_clicked = more_resp.clicked();
+                            more_resp
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text("Thêm cảm xúc từ danh sách emoji Zalo");
+                            if more_clicked {
+                                ext_reactions_open = !ext_reactions_open;
+                                ui.ctx()
+                                    .data_mut(|d| d.insert_temp(ext_react_key, ext_reactions_open));
+                            }
+                        }
                         if has_reactions {
                             let clear_resp = ui.add(
                                 egui::Button::new(
@@ -7762,7 +7827,48 @@ pub(super) fn bubble_context_menu(
                             }
                         }
                     });
+                    if ext_reactions_open && !vanished {
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("ext_react_scroll", idx, msg.ts))
+                            .max_height(164.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
+                                    for spec in crate::reactions::ZALO_REACTIONS.iter().skip(6) {
+                                        let btn_resp = ui.add(
+                                            egui::Button::new(RichText::new(spec.emoji).size(16.0))
+                                                .fill(Color32::TRANSPARENT)
+                                                .min_size(Vec2::splat(26.0))
+                                                .rounding(Rounding::same(5.0)),
+                                        );
+                                        let clicked = btn_resp.clicked();
+                                        btn_resp
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .on_hover_text(spec.label);
+                                        if clicked {
+                                            action = Some(BubbleAction::React(spec.emoji));
+                                            close_menu = true;
+                                        }
+                                    }
+                                });
+                            });
+                    }
                     ui.separator();
+                    if has_reactions
+                        && !vanished
+                        && menu_item(
+                            ui,
+                            lucide::USERS,
+                            "Xem ai đã thả cảm xúc",
+                            pal.text_primary,
+                        )
+                        .clicked()
+                    {
+                        action = Some(BubbleAction::ShowReactions);
+                        close_menu = true;
+                    }
                     if has_reactions
                         && !vanished
                         && menu_item(ui, "✕", "Bỏ thả cảm xúc", pal.danger_text).clicked()
@@ -7814,6 +7920,18 @@ pub(super) fn bubble_context_menu(
                             .clicked()
                     {
                         ui.ctx().copy_text(msg.text.clone());
+                        close_menu = true;
+                    }
+                    if can_copy_to_composer(msg)
+                        && menu_item(
+                            ui,
+                            lucide::MESSAGE_SQUARE,
+                            "Sao chép để sửa",
+                            pal.text_primary,
+                        )
+                        .clicked()
+                    {
+                        action = Some(BubbleAction::CopyToComposer);
                         close_menu = true;
                     }
                     if !vanished {
@@ -8398,8 +8516,6 @@ pub(super) fn resolve_quote_view(
     })
 }
 
-/// Quoted-message block shown at the top of a reply bubble.
-
 /// Quoted-message block with optional thumbnail fetching and `ResourceLru` protection.
 pub(super) fn render_quote_block_with_media(
     ui: &mut egui::Ui,
@@ -8944,26 +9060,35 @@ pub(super) fn render_reactions(
                 pill_resp
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .on_hover_ui(|ui| {
-                        // Per-reaction breakdown with the real icons instead of plain text.
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(10.0, 0.0);
-                            for (emoji, count) in &items {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing = Vec2::new(3.0, 0.0);
-                                    match emoji_textures.get(emoji_to_tex_key(emoji)) {
-                                        Some(tex) => {
-                                            ui.add(
-                                                egui::Image::new(tex)
-                                                    .fit_to_exact_size(Vec2::splat(18.0)),
-                                            );
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
+                                for (emoji, count) in &items {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(3.0, 0.0);
+                                        match emoji_textures.get(emoji_to_tex_key(emoji)) {
+                                            Some(tex) => {
+                                                ui.add(
+                                                    egui::Image::new(tex)
+                                                        .fit_to_exact_size(Vec2::splat(18.0)),
+                                                );
+                                            }
+                                            None => {
+                                                ui.label(RichText::new(emoji).size(14.0));
+                                            }
                                         }
-                                        None => {
-                                            ui.label(RichText::new(emoji).size(14.0));
-                                        }
-                                    }
-                                    ui.label(RichText::new(count.to_string()).size(12.5).strong());
-                                });
-                            }
+                                        ui.label(
+                                            RichText::new(count.to_string()).size(12.5).strong(),
+                                        );
+                                    });
+                                }
+                            });
+                            ui.label(
+                                RichText::new("Bấm để xem ai đã thả · Chuột phải để bỏ cảm xúc")
+                                    .size(11.0)
+                                    .color(pal.text_muted),
+                            );
                         });
                     });
             }

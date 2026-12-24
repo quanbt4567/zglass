@@ -1285,8 +1285,6 @@ fn mix_peer_bridge_audio(for_slot: u16, frame: &mut [f32]) {
     }
 }
 
-/// True if a raw relay-framed datagram is RTCP (PT 200..=207) containing a PLI or FIR.
-
 const VIDEO_PT: u8 = 97;
 
 /// Zalo video wire format, observed in two live calls (`voip.log` 2026-10-30, peer -> us), NOT RFC 6184:
@@ -2712,8 +2710,6 @@ fn send_dgram(
         }
     }
 }
-
-/// True if a (compound) RTCP packet contains a PLI (PSFB fmt 1) or FIR (PSFB fmt 4).
 
 /// Extract the Opus payload slice from a standard RFC 3550 RTP v2 packet (handling CSRC & header extensions).
 pub fn extract_rtp_opus_payload(rtp: &[u8]) -> Option<&[u8]> {

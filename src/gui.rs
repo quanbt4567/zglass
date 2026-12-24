@@ -155,6 +155,33 @@ fn compute_resized_rect(
     r
 }
 
+/// Returns true when a borderless foreground window covers an entire monitor, indicating a
+/// fullscreen game, media player, or presentation that must not be interrupted by floating popups.
+pub fn rect_covers_monitor_fullscreen(
+    win_left: i32,
+    win_top: i32,
+    win_right: i32,
+    win_bottom: i32,
+    mon_left: i32,
+    mon_top: i32,
+    mon_right: i32,
+    mon_bottom: i32,
+    has_caption: bool,
+) -> bool {
+    !has_caption
+        && mon_right > mon_left
+        && mon_bottom > mon_top
+        && win_left <= mon_left
+        && win_top <= mon_top
+        && win_right >= mon_right
+        && win_bottom >= mon_bottom
+}
+
+/// Returns true when `msg` has editable text eligible for the "Sao chép để sửa" context action.
+pub fn is_copy_to_composer_allowed(msg: &ChatMessage) -> bool {
+    messages::can_copy_to_composer(msg)
+}
+
 #[cfg(target_os = "windows")]
 mod win32_frameless {
     use super::WinRect;
@@ -181,7 +208,12 @@ mod win32_frameless {
     const WS_EX_DLGMODALFRAME: u32 = 0x0000_0001;
     const WS_EX_WINDOWEDGE: u32 = 0x0000_0100;
     const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
+    const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
     const STRIP_EX_STYLE_MASK: u32 = WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE;
+
+    const QUNS_BUSY: i32 = 2;
+    const QUNS_RUNNING_D3D_FULL_SCREEN: i32 = 3;
+    const QUNS_PRESENTATION_MODE: i32 = 4;
 
     const SWP_NOSIZE: u32 = 0x0001;
     const SWP_NOMOVE: u32 = 0x0002;
@@ -233,6 +265,12 @@ mod win32_frameless {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentThreadId() -> u32;
+        fn GetCurrentProcessId() -> u32;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHQueryUserNotificationState(pquns: *mut i32) -> i32;
     }
 
     #[link(name = "dwmapi")]
@@ -249,6 +287,10 @@ mod win32_frameless {
     extern "system" {
         fn WindowFromDC(hdc: usize) -> usize;
         fn GetActiveWindow() -> usize;
+        fn GetForegroundWindow() -> usize;
+        fn GetDesktopWindow() -> usize;
+        fn GetShellWindow() -> usize;
+        fn GetWindowThreadProcessId(hwnd: usize, lpdw_process_id: *mut u32) -> u32;
         fn EnumThreadWindows(
             dw_thread_id: u32,
             lpfn: unsafe extern "system" fn(usize, isize) -> i32,
@@ -584,6 +626,89 @@ mod win32_frameless {
             };
         }
         newly_subclassed || style_changed
+    }
+
+    /// Ensures a secondary notification popup never steals keyboard focus when clicked or shown.
+    pub(super) fn apply_no_activate_by_title(title: &str) -> bool {
+        let matched = find_thread_window_by_title(title);
+        if matched == 0 || !is_valid_window(matched) {
+            return false;
+        }
+        unsafe {
+            let ex_style = GetWindowLongW(matched, GWL_EXSTYLE) as u32;
+            if (ex_style & WS_EX_NOACTIVATE) != 0 {
+                return false;
+            }
+            let _ = SetWindowLongW(matched, GWL_EXSTYLE, (ex_style | WS_EX_NOACTIVATE) as i32);
+            let _ = SetWindowPos(
+                matched,
+                0,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            true
+        }
+    }
+
+    /// Detects active fullscreen games, D3D exclusive apps, presentations, or borderless
+    /// full-monitor apps so ZGlass never spawns a floating popup that could minimize them.
+    pub(super) fn is_fullscreen_app_active() -> bool {
+        let mut state: i32 = 0;
+        let hr = unsafe { SHQueryUserNotificationState(&mut state) };
+        if hr == 0
+            && matches!(
+                state,
+                QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
+            )
+        {
+            return true;
+        }
+        let fg = unsafe { GetForegroundWindow() };
+        if fg == 0 || !is_valid_window(fg) || unsafe { IsWindowVisible(fg) == 0 } {
+            return false;
+        }
+        let desktop = unsafe { GetDesktopWindow() };
+        let shell = unsafe { GetShellWindow() };
+        if fg == desktop || fg == shell {
+            return false;
+        }
+        let mut fg_pid: u32 = 0;
+        let _ = unsafe { GetWindowThreadProcessId(fg, &mut fg_pid) };
+        if fg_pid != 0 && fg_pid == unsafe { GetCurrentProcessId() } {
+            return false;
+        }
+        let Some(wr) = get_window_rect(fg) else {
+            return false;
+        };
+        let mon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
+        if mon == 0 {
+            return false;
+        }
+        let mut mi = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            rc_monitor: WinRect::default(),
+            rc_work: WinRect::default(),
+            dw_flags: 0,
+        };
+        if unsafe { GetMonitorInfoW(mon, &mut mi) == 0 } {
+            return false;
+        }
+        let style = unsafe { GetWindowLongW(fg, GWL_STYLE) as u32 };
+        let has_caption = (style & WS_CAPTION) == WS_CAPTION;
+        super::rect_covers_monitor_fullscreen(
+            wr.left,
+            wr.top,
+            wr.right,
+            wr.bottom,
+            mi.rc_monitor.left,
+            mi.rc_monitor.top,
+            mi.rc_monitor.right,
+            mi.rc_monitor.bottom,
+            has_caption,
+        )
     }
 
     pub(super) fn get_window_rect(hwnd: usize) -> Option<WinRect> {

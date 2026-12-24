@@ -92,9 +92,6 @@ jobs:
     name: Cargo Test Suite (Linux x86_64)
     needs: prepare
     runs-on: ubuntu-22.04
-    env:
-      # Skip network-dependent tests on CI to avoid timeouts from blocked egress
-      ZGLASS_SKIP_NETWORK_TESTS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -109,7 +106,7 @@ jobs:
       - name: Enforce repository invariants
         run: python3 scripts/check_invariants.py
       - name: Run test suite
-        run: cargo test --locked -- --test-threads=2 --timeout 120
+        run: cargo test --locked
 
   # 1. Universal Linux packages built on Ubuntu 22.04 LTS (glibc 2.35, statically linked libopus + sqlite3 + rustls)
   # Produces: .deb (Debian/Ubuntu/Mint/Kali/Pop!_OS), .rpm (Fedora/RHEL/Rocky/Alma/openSUSE), .AppImage (all distros), .tar.gz (Arch/Void/Gentoo/any distro)
@@ -443,9 +440,96 @@ jobs:
         with:
           name: zglass-macos-dmg
           path: dist/*.dmg
+
+  macos-legacy-catalina:
+    name: macOS Legacy 10.15 Catalina (Intel x86_64 .dmg)
+    needs: [prepare, test]
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full-package')
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      MACOSX_DEPLOYMENT_TARGET: "10.15"
+      CFLAGS: "-mmacosx-version-min=10.15"
+      CXXFLAGS: "-mmacosx-version-min=10.15"
+      LIBOPUS_STATIC: "1"
+      LIBOPUS_NO_PKG: "1"
+      OPUS_STATIC: "1"
+      OPUS_NO_PKG: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-catalina-10.15
+      - name: Ensure CMake & NASM are available
+        run: |
+          command -v cmake >/dev/null 2>&1 || brew install cmake
+          command -v nasm >/dev/null 2>&1 || brew install nasm
+          cmake --version
+      - name: Build macOS 10.15 Catalina x86_64 core binary & .dmg
+        run: |
+          set -euo pipefail
+          VER="${VERSION:-0.0.3}"
+
+          echo "=== Building macOS 10.15 Catalina (x86_64-apple-darwin, core Rust engine) ==="
+          CMAKE_TOOLCHAIN_FILE="$PWD/packaging/macos/toolchain-x86_64-catalina.cmake" \
+            cargo build --release --locked --target x86_64-apple-darwin --bin zglass
+
+          BIN="target/x86_64-apple-darwin/release/zglass"
+          echo "=== Verifying zero Homebrew dylibs & deployment target ==="
+          otool -L "$BIN"
+          if otool -L "$BIN" | grep -E '/opt/homebrew|/usr/local'; then
+            echo "ERROR: Catalina binary links against Homebrew dylib!"
+            exit 1
+          fi
+          otool -l "$BIN" | grep -A 3 -E 'LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX' || true
+
+          echo "=== Generating AppIcon.icns from src/assets/app_icon.png ==="
+          mkdir -p build_icon/AppIcon.iconset
+          for sz in 16 32 128 256 512; do
+            sips -s format png -z $sz $sz src/assets/app_icon.png --out "build_icon/AppIcon.iconset/icon_${sz}x${sz}.png" >/dev/null
+            sz2=$((sz * 2))
+            sips -s format png -z $sz2 $sz2 src/assets/app_icon.png --out "build_icon/AppIcon.iconset/icon_${sz}x${sz}@2x.png" >/dev/null
+          done
+          iconutil -c icns build_icon/AppIcon.iconset -o build_icon/AppIcon.icns || true
+
+          mkdir -p dist
+          STAGE="$(mktemp -d)"
+          mkdir -p "$STAGE/zglass.app/Contents/MacOS" "$STAGE/zglass.app/Contents/Resources"
+          cp "$BIN" "$STAGE/zglass.app/Contents/MacOS/zglass"
+          chmod +x "$STAGE/zglass.app/Contents/MacOS/zglass"
+          cp packaging/macos/Info.plist "$STAGE/zglass.app/Contents/Info.plist"
+          plutil -replace CFBundleShortVersionString -string "$VER" "$STAGE/zglass.app/Contents/Info.plist"
+          plutil -replace LSMinimumSystemVersion -string "10.15" "$STAGE/zglass.app/Contents/Info.plist"
+          printf 'APPL????' > "$STAGE/zglass.app/Contents/PkgInfo"
+          if [ -f build_icon/AppIcon.icns ]; then
+            cp build_icon/AppIcon.icns "$STAGE/zglass.app/Contents/Resources/AppIcon.icns"
+          fi
+          xattr -cr "$STAGE/zglass.app" || true
+          codesign --force --deep --sign - "$STAGE/zglass.app"
+          codesign --verify --deep --strict "$STAGE/zglass.app"
+          ln -s /Applications "$STAGE/Applications"
+
+          DMG_OUT="dist/zglass-${VER}-macos-legacy-10.15-catalina-x86_64.dmg"
+          for attempt in 1 2 3 4 5; do
+            if hdiutil create -volname "zglass (macOS 10.15)" -srcfolder "$STAGE" -ov -fs HFS+ -format UDZO "$DMG_OUT"; then
+              break
+            fi
+            echo "hdiutil attempt $attempt failed, retrying in 3s..."
+            sleep 3
+          done
+          rm -rf "$STAGE"
+          test -f "$DMG_OUT"
+          ls -lh "$DMG_OUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zglass-macos-legacy-catalina
+          path: dist/*.dmg
   release:
     name: Publish GitHub Release
-    needs: [prepare, test, linux-packages, linux-legacy-glibc231, windows-exe, macos-dmg]
+    needs: [prepare, test, linux-packages, linux-legacy-glibc231, windows-exe, macos-dmg, macos-legacy-catalina]
     if: always() && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish == true)) && needs.prepare.result == 'success' && needs.test.result == 'success' && needs.linux-packages.result == 'success' && needs.linux-legacy-glibc231.result == 'success' && needs.windows-exe.result == 'success'
     runs-on: ubuntu-latest
     permissions:

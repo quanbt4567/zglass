@@ -556,16 +556,24 @@ pub fn select_platform_asset_score(name: &str, target_os: &str, target_arch: &st
                 return 0;
             }
             let fmt_offset = if is_dmg { 0 } else { -15 };
-            let base = if (target_arch == "aarch64" || target_arch == "arm64") && has_arm64 {
-                110
-            } else if (target_arch == "x86_64" || target_arch == "amd64") && has_x64 {
+            let legacy_offset = if n_low.contains("legacy")
+                || n_low.contains("catalina")
+                || n_low.contains("10.15")
+            {
+                -25
+            } else {
+                0
+            };
+            let base = if ((target_arch == "aarch64" || target_arch == "arm64") && has_arm64)
+                || ((target_arch == "x86_64" || target_arch == "amd64") && has_x64)
+            {
                 110
             } else if !has_arm64 && !has_x64 {
                 100
             } else {
                 50
             };
-            (base + fmt_offset).max(1)
+            (base + fmt_offset + legacy_offset).max(1)
         }
         _ => {
             if n_low.contains("macos")

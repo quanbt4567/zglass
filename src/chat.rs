@@ -2486,7 +2486,7 @@ pub(crate) fn next_client_message_id() -> u64 {
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0);
     let previous = LAST_ID
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
             Some(now.max(last.saturating_add(1)))
         })
         .unwrap_or_else(|last| last);
@@ -7285,13 +7285,7 @@ pub const CLEAR_REACTION_CODE: &str = "/-remove";
 pub fn reaction_code_and_type(emoji_or_code: &str) -> (&'static str, i32) {
     match emoji_or_code.trim() {
         "" | "/-remove" | "clear" | "none" => ("", -1),
-        "👍" | "/-strong" => ("/-strong", 3),
-        "❤️" | "❤" | "/-heart" => ("/-heart", 5),
-        "😆" | ":>" => (":>", 0),
-        "😮" | ":o" => (":o", 32),
-        "😢" | ":-(( " | ":-((" => (":-((", 2),
-        "😠" | ":-h" => (":-h", 20),
-        _ => ("/-heart", 5),
+        other => crate::reactions::reaction_wire_for(other).unwrap_or(("/-heart", 5)),
     }
 }
 
@@ -9580,9 +9574,6 @@ fn extract_link_info(
                 src = Some("Thoại Zalo".to_string());
             } else if is_video {
                 src = Some("Video Zalo".to_string());
-                if file_ext.is_none() {
-                    file_ext = Some("mp4".to_string());
-                }
                 if title.is_none()
                     || title
                         .as_deref()

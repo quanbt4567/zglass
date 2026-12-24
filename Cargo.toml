@@ -1,6 +1,6 @@
 [package]
 name = "zglass"
-version = "0.3.15"
+version = "0.3.16"
 edition = "2021"
 authors = ["TIPC1110 <tienichpc1110@gmail.com>", "Đỗ Thành (thanhdo1110) <https://github.com/thanhdo1110>"]
 description = "ZGlass — Lightweight, high-performance native Zalo PC client written in Rust (based on ctdozlite)"
@@ -172,18 +172,6 @@ opt-level = 2
 
 [profile.test]
 debug = 0
-codegen-units = 1
-lto = false
-opt-level = 1
-
-[profile.ci]
-inherits = "release"
-opt-level = 2
-codegen-units = 4
-incremental = false
-lto = "fat"
-strip = true
-panic = "abort"
 
 [lints.clippy]
 dbg_macro = "deny"

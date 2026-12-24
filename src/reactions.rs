@@ -375,28 +375,113 @@ impl ReactionVersion {
     }
 }
 
-pub fn emoji_for_type(r_type: i32) -> &'static str {
-    match r_type {
-        3 => "👍",
-        5 => "❤️",
-        0 => "😆",
-        32 => "😮",
-        2 => "😢",
-        20 => "😠",
-        _ => "◦",
+/// Verified Zalo reaction entry mapping Unicode emoji, wire `rIcon`, wire `rType`, and Vietnamese tooltip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZaloReactionSpec {
+    pub emoji: &'static str,
+    pub r_icon: &'static str,
+    pub r_type: i32,
+    pub label: &'static str,
+}
+
+/// Complete Zalo reaction catalog (6 default reactions first, followed by 48 extended Zalo emoji reactions).
+pub const ZALO_REACTIONS: &[ZaloReactionSpec] = &[
+    ZaloReactionSpec { emoji: "👍", r_icon: "/-strong", r_type: 3, label: "Thích" },
+    ZaloReactionSpec { emoji: "❤️", r_icon: "/-heart", r_type: 5, label: "Yêu thích" },
+    ZaloReactionSpec { emoji: "😆", r_icon: ":>", r_type: 0, label: "Haha" },
+    ZaloReactionSpec { emoji: "😮", r_icon: ":o", r_type: 32, label: "Wow" },
+    ZaloReactionSpec { emoji: "😢", r_icon: ":-((", r_type: 2, label: "Buồn" },
+    ZaloReactionSpec { emoji: "😠", r_icon: ":-h", r_type: 20, label: "Phẫn nộ" },
+    ZaloReactionSpec { emoji: "😂", r_icon: ":')", r_type: 7, label: "Cười ra nước mắt" },
+    ZaloReactionSpec { emoji: "😘", r_icon: ":-*", r_type: 8, label: "Hôn gió" },
+    ZaloReactionSpec { emoji: "😍", r_icon: ";xx", r_type: 29, label: "Mê mẩn" },
+    ZaloReactionSpec { emoji: "😉", r_icon: ";-)", r_type: 45, label: "Nháy mắt" },
+    ZaloReactionSpec { emoji: "😁", r_icon: ";-d", r_type: 23, label: "Cười tươi" },
+    ZaloReactionSpec { emoji: "🤣", r_icon: ":))", r_type: 62, label: "Cười lăn" },
+    ZaloReactionSpec { emoji: "😎", r_icon: "b-)", r_type: 26, label: "Đeo kính râm" },
+    ZaloReactionSpec { emoji: "🤩", r_icon: "x-)", r_type: 21, label: "Ngầu quá" },
+    ZaloReactionSpec { emoji: "🤓", r_icon: "8-)", r_type: 22, label: "Mọt sách" },
+    ZaloReactionSpec { emoji: "🤑", r_icon: "$-)", r_type: 63, label: "Giàu sang" },
+    ZaloReactionSpec { emoji: "😕", r_icon: ";-/", r_type: 51, label: "Bối rối" },
+    ZaloReactionSpec { emoji: "😐", r_icon: ":--|", r_type: 30, label: "Bình thường" },
+    ZaloReactionSpec { emoji: "😔", r_icon: "--b", r_type: 1, label: "Hơi buồn" },
+    ZaloReactionSpec { emoji: "😭", r_icon: ":((", r_type: 16, label: "Khóc nức nở" },
+    ZaloReactionSpec { emoji: "😞", r_icon: "p-(", r_type: 35, label: "Thất vọng" },
+    ZaloReactionSpec { emoji: "😟", r_icon: ":-<", r_type: 61, label: "Lo lắng" },
+    ZaloReactionSpec { emoji: "😫", r_icon: "&-(", r_type: 44, label: "Đau khổ" },
+    ZaloReactionSpec { emoji: "😴", r_icon: "|-)", r_type: 38, label: "Buồn ngủ" },
+    ZaloReactionSpec { emoji: "😅", r_icon: ":wipe", r_type: 39, label: "Toát mồ hôi" },
+    ZaloReactionSpec { emoji: "😳", r_icon: ";-s", r_type: 54, label: "Ngại ngùng" },
+    ZaloReactionSpec { emoji: "😱", r_icon: ":-a", r_type: 60, label: "Sợ hãi" },
+    ZaloReactionSpec { emoji: "😲", r_icon: ":-o", r_type: 53, label: "Bất ngờ" },
+    ZaloReactionSpec { emoji: "🤐", r_icon: ";-x", r_type: 52, label: "Giữ im lặng" },
+    ZaloReactionSpec { emoji: "🤬", r_icon: ">-|", r_type: 47, label: "Tức điên" },
+    ZaloReactionSpec { emoji: "👏", r_icon: ":handclap", r_type: 46, label: "Vỗ tay" },
+    ZaloReactionSpec { emoji: "👌", r_icon: "/-ok", r_type: 68, label: "OK" },
+    ZaloReactionSpec { emoji: "✌️", r_icon: "/-v", r_type: 69, label: "Hòa bình" },
+    ZaloReactionSpec { emoji: "🙏", r_icon: "_()_", r_type: 73, label: "Chắp tay" },
+    ZaloReactionSpec { emoji: "🙇", r_icon: "/-thanks", r_type: 70, label: "Cảm ơn" },
+    ZaloReactionSpec { emoji: "👊", r_icon: "/-punch", r_type: 71, label: "Cụm tay" },
+    ZaloReactionSpec { emoji: "🤝", r_icon: "/-share", r_type: 72, label: "Bắt tay" },
+    ZaloReactionSpec { emoji: "👎", r_icon: "/-weak", r_type: 4, label: "Không thích" },
+    ZaloReactionSpec { emoji: "👋", r_icon: ":-bye", r_type: 36, label: "Tạm biệt" },
+    ZaloReactionSpec { emoji: "🙅", r_icon: "/-no", r_type: 131, label: "Không đồng ý" },
+    ZaloReactionSpec { emoji: "😤", r_icon: "/-bad", r_type: 132, label: "Tệ quá" },
+    ZaloReactionSpec { emoji: "🤟", r_icon: "/-loveu", r_type: 133, label: "Yêu bạn" },
+    ZaloReactionSpec { emoji: "💔", r_icon: "/-break", r_type: 65, label: "Tan vỡ" },
+    ZaloReactionSpec { emoji: "🌹", r_icon: "/-rose", r_type: 120, label: "Hoa hồng" },
+    ZaloReactionSpec { emoji: "🥀", r_icon: "/-fade", r_type: 121, label: "Hoa héo" },
+    ZaloReactionSpec { emoji: "🎂", r_icon: "/-bd", r_type: 126, label: "Sinh nhật" },
+    ZaloReactionSpec { emoji: "🍺", r_icon: "/-beer", r_type: 99, label: "Cụng ly" },
+    ZaloReactionSpec { emoji: "☀️", r_icon: "/-li", r_type: 67, label: "Mặt trời" },
+    ZaloReactionSpec { emoji: "💣", r_icon: "/-bome", r_type: 127, label: "Quả bom" },
+    ZaloReactionSpec { emoji: "💩", r_icon: "/-shit", r_type: 66, label: "Cục phân" },
+    ZaloReactionSpec { emoji: "⛏️", r_icon: ":-dig", r_type: 42, label: "Đào hố" },
+    ZaloReactionSpec { emoji: "🪑", r_icon: ":-f", r_type: 48, label: "Ghế trước" },
+    ZaloReactionSpec { emoji: "👈", r_icon: ":-l", r_type: 49, label: "Chỉ trái" },
+    ZaloReactionSpec { emoji: "👉", r_icon: ":-r", r_type: 50, label: "Chỉ phải" },
+];
+
+/// Look up `(rIcon, rType)` for any supported Unicode emoji or Zalo reaction code.
+pub fn reaction_wire_for(emoji_or_code: &str) -> Option<(&'static str, i32)> {
+    let trimmed = emoji_or_code.trim();
+    if trimmed == "❤" {
+        return Some(("/-heart", 5));
     }
+    if trimmed == "✌" {
+        return Some(("/-v", 69));
+    }
+    if trimmed == "☀" {
+        return Some(("/-li", 67));
+    }
+    if trimmed == "⛏" {
+        return Some((":-dig", 42));
+    }
+    ZALO_REACTIONS
+        .iter()
+        .find(|spec| spec.emoji == trimmed || spec.r_icon == trimmed)
+        .map(|spec| (spec.r_icon, spec.r_type))
+}
+
+/// Look up the Vietnamese display label for a reaction emoji or `rIcon`.
+pub fn reaction_label_for(emoji_or_code: &str) -> Option<&'static str> {
+    let trimmed = emoji_or_code.trim();
+    ZALO_REACTIONS
+        .iter()
+        .find(|spec| spec.emoji == trimmed || spec.r_icon == trimmed)
+        .map(|spec| spec.label)
+}
+
+pub fn emoji_for_type(r_type: i32) -> &'static str {
+    ZALO_REACTIONS
+        .iter()
+        .find(|spec| spec.r_type == r_type)
+        .map(|spec| spec.emoji)
+        .unwrap_or("◦")
 }
 
 fn type_for_icon(icon: &str) -> Option<i32> {
-    match icon.trim() {
-        "/-strong" | "👍" => Some(3),
-        "/-heart" | "❤" | "❤️" => Some(5),
-        ":>" | "😆" => Some(0),
-        ":o" | "😮" => Some(32),
-        ":-((" | "😢" => Some(2),
-        ":-h" | "😠" => Some(20),
-        _ => None,
-    }
+    reaction_wire_for(icon).map(|(_, r_type)| r_type)
 }
 
 fn id(value: Option<&Value>) -> String {

@@ -1710,10 +1710,15 @@ impl ZaloGuiApp {
                 6500
             };
             let elapsed_ms = popup.created_at.elapsed().as_millis() as u64;
+            #[cfg(target_os = "windows")]
+            let suppress_for_fullscreen = super::win32_frameless::is_fullscreen_app_active();
+            #[cfg(not(target_os = "windows"))]
+            let suppress_for_fullscreen = false;
             // Linux/macOS already get an OS banner (os_notify); the extra window lags on Wayland.
             if elapsed_ms >= popup_duration_ms
                 || !self.settings.enable_notifications
                 || bubble_mode == super::TrayBubbleMode::Off
+                || suppress_for_fullscreen
                 || cfg!(not(target_os = "windows"))
             {
                 close_popup = true;
@@ -1744,8 +1749,14 @@ impl ZaloGuiApp {
 
                 ctx.show_viewport_immediate(vp_id, builder, |vp_ctx, _class| {
                     #[cfg(target_os = "windows")]
-                    if super::win32_frameless::sync_frameless_window_by_title(POPUP_TITLE, true) {
-                        vp_ctx.request_repaint();
+                    {
+                        let style_applied =
+                            super::win32_frameless::sync_frameless_window_by_title(POPUP_TITLE, true);
+                        let no_act_applied =
+                            super::win32_frameless::apply_no_activate_by_title(POPUP_TITLE);
+                        if style_applied || no_act_applied {
+                            vp_ctx.request_repaint();
+                        }
                     }
                     pal.apply_to_ctx_with_anim(vp_ctx, anim_enabled, anim_speed);
                     vp_ctx.request_repaint_after(Duration::from_millis(40));
@@ -1842,6 +1853,7 @@ impl ZaloGuiApp {
                     .with_always_on_top()
                     .with_taskbar(false)
                     .with_resizable(false)
+                    .with_active(false)
                     .with_position(corner_pos)
                     .with_inner_size([popup_w, popup_h]);
 
@@ -1880,8 +1892,17 @@ impl ZaloGuiApp {
 
                 ctx.show_viewport_immediate(vp_id, builder, |vp_ctx, _class| {
                     #[cfg(target_os = "windows")]
-                    if super::win32_frameless::sync_frameless_window_by_title(POPUP_TITLE, true) {
-                        vp_ctx.request_repaint();
+                    {
+                        let style_applied =
+                            super::win32_frameless::sync_frameless_window_by_title(POPUP_TITLE, true);
+                        let no_act_applied = if !allow_interact {
+                            super::win32_frameless::apply_no_activate_by_title(POPUP_TITLE)
+                        } else {
+                            false
+                        };
+                        if style_applied || no_act_applied {
+                            vp_ctx.request_repaint();
+                        }
                     }
                     pal.apply_to_ctx_with_anim(vp_ctx, anim_enabled, anim_speed);
                     vp_ctx.request_repaint_after(Duration::from_millis(40));

@@ -93,8 +93,9 @@ Nếu Windows SmartScreen hoặc Microsoft Defender cảnh báo ứng dụng mã
 ## macOS (Apple Silicon M1/M2/M3/M4 & Intel)
 
 - **Mac Apple Silicon (Chip M1 / M2 / M3 / M4 — ARM64):** Tải `ctdozlite-<version>-macos-arm64.dmg`.
-- **Mac Intel (`x86_64`):** Tải `ctdozlite-<version>-macos-x86_64.dmg`.
-- **Bản Universal (chạy chung cho cả chip M & Intel):** Tải `ctdozlite-<version>-macos.dmg`.
+- **Mac Intel (`x86_64`, macOS 11.0+):** Tải `zglass-<version>-macos-x86_64.dmg`.
+- **Mac Intel đời cũ (macOS 10.15 Catalina):** Tải `zglass-<version>-macos-legacy-10.15-catalina-x86_64.dmg` (đầy đủ tính năng cốt lõi với bộ xử lý pure-Rust).
+- **Bản Universal (chạy chung cho cả chip M & Intel, macOS 11.0+):** Tải `zglass-<version>-macos.dmg`.
 
 Mở file `.dmg` vừa tải và kéo `ctdozlite.app` vào `/Applications`.
 

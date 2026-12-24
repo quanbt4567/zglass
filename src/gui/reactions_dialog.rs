@@ -42,6 +42,38 @@ impl ZaloGuiApp {
         if let Some(t) = self.threads.iter().find(|t| !t.is_group && t.id == id) {
             return (t.name.clone(), t.avatar.clone());
         }
+        if let Some(thread) = self.threads.get(thread_idx) {
+            for m in thread.messages.iter().rev() {
+                let matches_sender = m.wire_ref.sender.as_ref().is_some_and(|v| {
+                    v.as_str() == Some(id)
+                        || v.as_i64().map(|n| n.to_string()).as_deref() == Some(id)
+                        || v.as_u64().map(|n| n.to_string()).as_deref() == Some(id)
+                });
+                let candidate = m.sender.trim();
+                if matches_sender
+                    && !candidate.is_empty()
+                    && candidate != id
+                    && candidate != "Người dùng Zalo"
+                {
+                    return (candidate.to_string(), None);
+                }
+            }
+        }
+        for members in self.group_members_map.values() {
+            if let Some(m) = members.iter().find(|m| m.id == id && !m.name.is_empty()) {
+                return (m.name.clone(), m.avatar.clone());
+            }
+        }
+        for thread in &self.threads {
+            if let Some(m) = thread
+                .presentation
+                .members
+                .iter()
+                .find(|m| m.id == id && !m.name.is_empty())
+            {
+                return (m.name.clone(), m.avatar.clone());
+            }
+        }
         ("Người dùng Zalo".to_string(), None)
     }
 
@@ -69,6 +101,25 @@ impl ZaloGuiApp {
             .filter(|s| s.count > 0)
             .cloned()
             .collect();
+        if summaries.is_empty() && !msg.reactions.is_empty() {
+            for r in &msg.reactions {
+                let r_type = crate::reactions::reaction_wire_for(r).map(|(_, t)| t);
+                let emoji = r_type
+                    .map(crate::reactions::emoji_for_type)
+                    .unwrap_or(r.as_str())
+                    .to_string();
+                if let Some(existing) = summaries.iter_mut().find(|s| s.emoji == emoji) {
+                    existing.count = existing.count.saturating_add(1);
+                } else {
+                    summaries.push(crate::reactions::ReactionSummary {
+                        emoji,
+                        count: 1,
+                        r_type,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
         summaries.sort_by(|a, b| b.count.cmp(&a.count));
         let total: u64 = summaries.iter().map(|s| s.count).sum();
         let tab = self
@@ -154,7 +205,12 @@ impl ZaloGuiApp {
                                 RichText::new(format!("{} {}", s.emoji, s.count)).size(12.5),
                             ),
                         };
-                        if ui.add(button.selected(tab == Some(kind))).clicked() {
+                        let btn_resp = ui.add(button.selected(tab == Some(kind)));
+                        let clicked = btn_resp.clicked();
+                        if let Some(tip) = crate::reactions::reaction_label_for(&s.emoji) {
+                            btn_resp.on_hover_text(tip);
+                        }
+                        if clicked {
                             next_tab = Some(kind);
                         }
                     }
